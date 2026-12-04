@@ -1,0 +1,13 @@
+fastapi
+uvicorn
+pydantic
+python-multipart
+google-genai
+python-dotenv
+sqlalchemy
+numpy
+librosa
+soundfile
+transformers
+torch
+pillow

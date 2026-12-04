@@ -1,0 +1,117 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --obsidian: #070709;
+    --espresso: #141312;
+    --gold: #D4AF37;
+    --gold-light: #E5C158;
+  }
+
+  body {
+    background-color: #070709;
+    color: #F5F2EB;
+    overflow-x: hidden;
+  }
+}
+
+@layer components {
+  .luxury-glass {
+    background: linear-gradient(145deg, rgba(20, 19, 18, 0.88), rgba(10, 10, 12, 0.94));
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid rgba(212, 175, 55, 0.18);
+    box-shadow: 0 20px 50px -15px rgba(0, 0, 0, 0.7), inset 0 1px 0 0 rgba(229, 193, 88, 0.08);
+  }
+
+  .luxury-glass-hover {
+    @apply luxury-glass transition-all duration-300;
+  }
+
+  .luxury-glass-hover:hover {
+    border-color: rgba(212, 175, 55, 0.42);
+    box-shadow: 0 24px 55px -12px rgba(212, 175, 55, 0.14), inset 0 1px 0 0 rgba(229, 193, 88, 0.16);
+  }
+
+  .gold-gradient-text {
+    background: linear-gradient(135deg, #F3E5AB 0%, #D4AF37 45%, #E5C158 75%, #B8860B 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .gold-button {
+    background: linear-gradient(135deg, #E5C158 0%, #D4AF37 50%, #B38D22 100%);
+    color: #0A0A0C;
+    font-weight: 600;
+    box-shadow: 0 8px 25px -5px rgba(212, 175, 55, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    transition: all 0.25s ease;
+  }
+
+  .gold-button:hover {
+    filter: brightness(1.08);
+    transform: translateY(-1px);
+    box-shadow: 0 12px 30px -5px rgba(212, 175, 55, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  }
+}
+
+@keyframes goldCrimsonPulse {
+  0%, 100% {
+    border-color: rgba(225, 29, 72, 0.9);
+    box-shadow: 0 0 40px rgba(225, 29, 72, 0.45), inset 0 0 35px rgba(225, 29, 72, 0.18);
+  }
+  50% {
+    border-color: rgba(212, 175, 55, 0.95);
+    box-shadow: 0 0 55px rgba(212, 175, 55, 0.4), inset 0 0 35px rgba(212, 175, 55, 0.15);
+  }
+}
+
+.intervention-pulse-border {
+  animation: goldCrimsonPulse 2.4s ease-in-out infinite;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0A0A0C;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.5);
+}
+
+/* Clean print formatting for 1930 Evidence Packet */
+@media print {
+  body {
+    background: #FFFFFF !important;
+    color: #111827 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-packet {
+    background: #FFFFFF !important;
+    color: #111827 !important;
+    border: 2px solid #9C7E20 !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .print-packet * {
+    color: #111827 !important;
+    border-color: #D1D5DB !important;
+  }
+}

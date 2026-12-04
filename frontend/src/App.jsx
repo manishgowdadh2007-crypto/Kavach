@@ -1,0 +1,841 @@
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import {
+  Shield,
+  ShieldAlert,
+  PhoneOff,
+  AlertCircle,
+  UserCheck,
+  Bot,
+  CheckCircle2,
+  Languages,
+  Video,
+  KeyRound,
+  MessageCircle,
+} from 'lucide-react';
+import ParticleBackground from './components/ParticleBackground';
+import Header from './components/Header';
+import LivingShieldOrb from './components/LivingShieldOrb';
+import InterventionModal from './components/InterventionModal';
+import Report1930Modal from './components/Report1930Modal';
+import FamilyShieldDrawer from './components/FamilyShieldDrawer';
+import {
+  checkBackendHealth,
+  analyzeLiveCall,
+  notifyFamilyOnBackend,
+} from './api/kavachApi';
+import { downsampleBuffer, encodeWAV, blobToBase64 } from './utils/wavEncoder';
+
+const VERNACULAR_WARNINGS = {
+  'en-IN':
+    'Warning! This call shows signs of an AI cloned voice and cyber fraud. Hang up immediately and verify with your family.',
+  'hi-IN':
+    'Savdhaan! Yeh AI dwara banayi gayi nakli awaaz aur cyber fraud call hai. Turant phone kaatein.',
+  'kn-IN':
+    'Echcharike! Idu AI nakali dhvani mattu mosa call aagide. Takshana call cut maadi.',
+};
+
+const FAMILY_STORAGE_KEY = 'kavach_family_shield_v1';
+
+function loadSavedFamilyConfig() {
+  try {
+    const raw = localStorage.getItem(FAMILY_STORAGE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+  return {
+    familyName: '',
+    familyWhatsapp: '',
+    safeWordPrompt: 'Ask caller: What is our family secret code word?',
+  };
+}
+
+export default function App() {
+  const [language, setLanguage] = useState('en-IN');
+  const [voiceMuted, setVoiceMuted] = useState(false);
+
+  // Backend health
+  const [backendConnected, setBackendConnected] = useState(false);
+  const [backendEngine, setBackendEngine] = useState('');
+  const [twilioConfigured, setTwilioConfigured] = useState(false);
+
+  // Family Shield Config (Feature A + C)
+  const [familyConfig, setFamilyConfig] = useState(loadSavedFamilyConfig);
+  const [showFamilyDrawer, setShowFamilyDrawer] = useState(false);
+  const [waMeUrl, setWaMeUrl] = useState('');
+  const [twilioSent, setTwilioSent] = useState(false);
+
+  // Live Call Protection state
+  const [isListening, setIsListening] = useState(false);
+  const [inlineNotice, setInlineNotice] = useState('');
+  const [analyserNode, setAnalyserNode] = useState(null);
+  const [liveTranscript, setLiveTranscript] = useState('');
+
+  // Dual Detection + Video Check State
+  const [voiceType, setVoiceType] = useState('REAL_HUMAN');
+  const [aiVoiceConfidence, setAiVoiceConfidence] = useState(4);
+  const [callAuthenticity, setCallAuthenticity] = useState('GENUINE_CALL');
+  const [fakeCallConfidence, setFakeCallConfidence] = useState(2);
+  const [videoVerdict, setVideoVerdict] = useState('NO_VIDEO');
+  const [videoConfidence, setVideoConfidence] = useState(0);
+  const [clearStatusTitle, setClearStatusTitle] = useState('Ready to Protect Your Live Call');
+  const [simpleExplanation, setSimpleExplanation] = useState(
+    'Click "Protect Live Call", select your call tab or window, and enable "Share audio" for real-time voice, video, and scam protection.',
+  );
+  const [flaggedPhrases, setFlaggedPhrases] = useState([]);
+  const [hasAlert, setHasAlert] = useState(false);
+
+  // Modals
+  const [showIntervention, setShowIntervention] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
+
+  // Refs for raw 16kHz PCM WAV + video frame sampling
+  const isListeningRef = useRef(false);
+  const displayStreamRef = useRef(null);
+  const audioCtxRef = useRef(null);
+  const processorRef = useRef(null);
+  const gainNodeRef = useRef(null);
+  const pcmChunksRef = useRef([]);
+  const chunkTimerRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const videoElRef = useRef(null);
+  const canvasElRef = useRef(null);
+  const sessionIdRef = useRef(`sess-${Date.now()}`);
+  const callStartTimeRef = useRef(0);
+  const lastWavBlobRef = useRef(null);
+  const transcriptBufferRef = useRef('');
+  const languageRef = useRef(language);
+  const familyConfigRef = useRef(familyConfig);
+  const alertTriggeredRef = useRef(false);
+  const autoLoggedRef = useRef(false);
+  const latestVerdictRef = useRef({
+    voiceType: 'REAL_HUMAN',
+    aiVoiceConfidence: 4,
+    callAuthenticity: 'GENUINE_CALL',
+    fakeCallConfidence: 2,
+    videoVerdict: 'NO_VIDEO',
+    flaggedPhrases: [],
+  });
+
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
+
+  useEffect(() => {
+    familyConfigRef.current = familyConfig;
+  }, [familyConfig]);
+
+  const handleSaveFamilyConfig = (cfg) => {
+    setFamilyConfig(cfg);
+    try {
+      localStorage.setItem(FAMILY_STORAGE_KEY, JSON.stringify(cfg));
+    } catch {
+      // ignore
+    }
+  };
+
+  // Ping FastAPI :8001 health
+  useEffect(() => {
+    let mounted = true;
+    const ping = async () => {
+      try {
+        const res = await checkBackendHealth();
+        if (mounted && res?.status === 'armed') {
+          setBackendConnected(true);
+          setBackendEngine(res.engine || 'KavachAI Dual-Forensics');
+          setTwilioConfigured(Boolean(res.twilio_configured));
+        }
+      } catch {
+        if (mounted) setBackendConnected(false);
+      }
+    };
+    ping();
+    const id = setInterval(ping, 8000);
+    return () => {
+      mounted = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  // Feature D: Vernacular Spoken Voice Warning (hi-IN, kn-IN, en-IN)
+  const speakVernacularAlert = useCallback(
+    (langCode) => {
+      if (voiceMuted || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      const activeLang = langCode || languageRef.current || 'en-IN';
+      const spokenText = VERNACULAR_WARNINGS[activeLang] || VERNACULAR_WARNINGS['en-IN'];
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(spokenText);
+        utter.lang = activeLang;
+        utter.rate = 0.94;
+        window.speechSynthesis.speak(utter);
+      } catch {
+        // ignore speechSynthesis errors
+      }
+    },
+    [voiceMuted],
+  );
+
+  // Feature A & E: Log Call History + WAV Evidence + Family WhatsApp Alert
+  const logAndNotifyFamily = useCallback(async (isAutoFlag) => {
+    const durationSec = callStartTimeRef.current
+      ? Math.max(1, Math.round((Date.now() - callStartTimeRef.current) / 1000))
+      : 0;
+    const v = latestVerdictRef.current;
+    const cfg = familyConfigRef.current;
+
+    let wavB64 = '';
+    if (lastWavBlobRef.current && (isAutoFlag || v.voiceType === 'AI_GENERATED' || v.callAuthenticity === 'FAKE_SCAM_CALL')) {
+      try {
+        wavB64 = await blobToBase64(lastWavBlobRef.current);
+      } catch {
+        wavB64 = '';
+      }
+    }
+
+    try {
+      const res = await notifyFamilyOnBackend({
+        family_name: cfg.familyName || 'Trusted Family',
+        family_whatsapp: cfg.familyWhatsapp || '',
+        duration_seconds: durationSec,
+        voice_verdict: v.voiceType,
+        call_authenticity: v.callAuthenticity,
+        video_verdict: v.videoVerdict,
+        ai_confidence: v.aiVoiceConfidence,
+        fake_call_confidence: v.fakeCallConfidence,
+        transcript_summary: transcriptBufferRef.current.trim(),
+        flagged_phrases: v.flaggedPhrases,
+        audio_wav_b64: wavB64,
+        is_auto_flag: isAutoFlag,
+      });
+
+      if (res?.wa_me_url) setWaMeUrl(res.wa_me_url);
+      setTwilioSent(Boolean(res?.whatsapp_sent_via_twilio));
+      autoLoggedRef.current = true;
+    } catch {
+      // Backend unreachable
+    }
+  }, []);
+
+  const captureVideoFrameBlob = useCallback(() => {
+    return new Promise((resolve) => {
+      const video = videoElRef.current;
+      const canvas = canvasElRef.current;
+      if (!video || !canvas || video.readyState < 2 || video.videoWidth === 0) {
+        resolve(null);
+        return;
+      }
+      canvas.width = 320;
+      canvas.height = 180;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => resolve(blob), 'image/jpeg', 0.78);
+    });
+  }, []);
+
+  const flushAndAnalyzeChunk = useCallback(async () => {
+    if (!isListeningRef.current) return;
+
+    const chunks = pcmChunksRef.current;
+    pcmChunksRef.current = [];
+    if (chunks.length === 0) return;
+
+    const totalLen = chunks.reduce((acc, arr) => acc + arr.length, 0);
+    if (totalLen === 0) return;
+
+    const merged = new Float32Array(totalLen);
+    let offset = 0;
+    for (const arr of chunks) {
+      merged.set(arr, offset);
+      offset += arr.length;
+    }
+
+    const inputRate = audioCtxRef.current?.sampleRate || 48000;
+    const samples16k = downsampleBuffer(merged, inputRate, 16000);
+    const wavBlob = encodeWAV(samples16k, 16000);
+    lastWavBlobRef.current = wavBlob;
+
+    const videoFrameBlob = await captureVideoFrameBlob();
+
+    try {
+      const data = await analyzeLiveCall({
+        wavBlob,
+        videoFrameBlob,
+        transcript: transcriptBufferRef.current.trim(),
+        language: languageRef.current,
+        sessionId: sessionIdRef.current,
+      });
+
+      if (!isListeningRef.current) return;
+
+      setBackendConnected(true);
+      const nextVoice = data.voice_type || 'REAL_HUMAN';
+      const nextAiConf = data.ai_voice_confidence ?? 0;
+      const nextCallAuth = data.call_authenticity || 'GENUINE_CALL';
+      const nextFakeConf = data.fake_call_confidence ?? 0;
+      const nextVideo = data.video_verdict || 'NO_VIDEO';
+      const nextVideoConf = data.video_confidence ?? 0;
+      const nextFlags = Array.isArray(data.flagged_phrases) ? data.flagged_phrases : [];
+
+      setVoiceType(nextVoice);
+      setAiVoiceConfidence(nextAiConf);
+      setCallAuthenticity(nextCallAuth);
+      setFakeCallConfidence(nextFakeConf);
+      setVideoVerdict(nextVideo);
+      setVideoConfidence(nextVideoConf);
+      setClearStatusTitle(data.clear_status_title || 'Listening...');
+      setSimpleExplanation(data.simple_explanation || '');
+      setFlaggedPhrases(nextFlags);
+
+      latestVerdictRef.current = {
+        voiceType: nextVoice,
+        aiVoiceConfidence: nextAiConf,
+        callAuthenticity: nextCallAuth,
+        fakeCallConfidence: nextFakeConf,
+        videoVerdict: nextVideo,
+        flaggedPhrases: nextFlags,
+      };
+
+      const triggered = Boolean(data.trigger_alert);
+      setHasAlert(triggered);
+
+      if (triggered && !alertTriggeredRef.current) {
+        alertTriggeredRef.current = true;
+        setShowIntervention(true);
+        speakVernacularAlert(languageRef.current);
+        if (!autoLoggedRef.current) {
+          logAndNotifyFamily(true);
+        }
+      }
+    } catch {
+      setBackendConnected(false);
+    }
+  }, [captureVideoFrameBlob, logAndNotifyFamily, speakVernacularAlert]);
+
+  const stopProtection = useCallback(
+    async (shouldLogOnEnd = false) => {
+      const wasActive = isListeningRef.current;
+      isListeningRef.current = false;
+      setIsListening(false);
+
+      if (chunkTimerRef.current) {
+        clearInterval(chunkTimerRef.current);
+        chunkTimerRef.current = null;
+      }
+
+      if (processorRef.current) {
+        try {
+          processorRef.current.disconnect();
+        } catch {
+          // ignore
+        }
+        processorRef.current = null;
+      }
+
+      if (gainNodeRef.current) {
+        try {
+          gainNodeRef.current.disconnect();
+        } catch {
+          // ignore
+        }
+        gainNodeRef.current = null;
+      }
+
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.onend = null;
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+        recognitionRef.current = null;
+      }
+
+      if (displayStreamRef.current) {
+        displayStreamRef.current.getTracks().forEach((t) => t.stop());
+        displayStreamRef.current = null;
+      }
+
+      if (videoElRef.current) {
+        videoElRef.current.srcObject = null;
+      }
+
+      if (audioCtxRef.current) {
+        try {
+          audioCtxRef.current.close();
+        } catch {
+          // ignore
+        }
+        audioCtxRef.current = null;
+      }
+
+      pcmChunksRef.current = [];
+      setAnalyserNode(null);
+
+      if (shouldLogOnEnd && wasActive && !autoLoggedRef.current) {
+        await logAndNotifyFamily(false);
+      }
+    },
+    [logAndNotifyFamily],
+  );
+
+  const startProtection = async () => {
+    setInlineNotice('');
+    alertTriggeredRef.current = false;
+    autoLoggedRef.current = false;
+    setHasAlert(false);
+    setShowIntervention(false);
+    setWaMeUrl('');
+    setTwilioSent(false);
+    transcriptBufferRef.current = '';
+    setLiveTranscript('');
+    sessionIdRef.current = `sess-${Date.now()}`;
+    callStartTimeRef.current = Date.now();
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      setInlineNotice(
+        'Your browser does not support call audio sharing. Please use desktop Chrome or Edge.',
+      );
+      return;
+    }
+
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: { systemAudio: 'include' },
+      });
+
+      const audioTracks = displayStream.getAudioTracks();
+      if (audioTracks.length === 0) {
+        displayStream.getTracks().forEach((t) => t.stop());
+        setInlineNotice(
+          "Select your call tab/window and enable 'Share audio' so KavachAI can listen to the caller.",
+        );
+        return;
+      }
+
+      displayStreamRef.current = displayStream;
+
+      // Keep video track alive in hidden <video> for 1-frame deepfake sampling every 3s
+      if (videoElRef.current && displayStream.getVideoTracks().length > 0) {
+        videoElRef.current.srcObject = displayStream;
+        try {
+          await videoElRef.current.play();
+        } catch {
+          // ignore play rejection
+        }
+      }
+
+      audioTracks[0].onended = () => {
+        stopProtection(true);
+        setClearStatusTitle('Call Audio Sharing Ended');
+      };
+
+      // AudioContext + AnalyserNode + ScriptProcessorNode for raw 16kHz PCM .wav encoding
+      const audioOnlyStream = new MediaStream(audioTracks);
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      const audioCtx = new AudioContextClass();
+      audioCtxRef.current = audioCtx;
+
+      const source = audioCtx.createMediaStreamSource(audioOnlyStream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.82;
+
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+
+      processor.onaudioprocess = (event) => {
+        if (!isListeningRef.current) return;
+        const input = event.inputBuffer.getChannelData(0);
+        pcmChunksRef.current.push(new Float32Array(input));
+      };
+
+      source.connect(analyser);
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+
+      processorRef.current = processor;
+      gainNodeRef.current = silentGain;
+      setAnalyserNode(analyser);
+
+      isListeningRef.current = true;
+      setIsListening(true);
+      setClearStatusTitle('Listening to Live Call...');
+      setSimpleExplanation(
+        'Streaming 16kHz PCM audio & video frames every 3 seconds for AI voice, deepfake, and scam checks.',
+      );
+
+      // Start SpeechRecognition (en-IN / hi-IN / kn-IN)
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SpeechRecognition) {
+        const recognition = new SpeechRecognition();
+        recognition.lang = languageRef.current;
+        recognition.continuous = true;
+        recognition.interimResults = true;
+
+        recognition.onresult = (event) => {
+          let combined = '';
+          for (let i = 0; i < event.results.length; i++) {
+            combined += event.results[i][0].transcript + ' ';
+          }
+          const cleaned = combined.trim();
+          transcriptBufferRef.current = cleaned;
+          setLiveTranscript(cleaned);
+        };
+
+        recognition.onerror = () => {
+          // Non-fatal: 16kHz WAV deepfake detection continues independently
+        };
+
+        recognition.onend = () => {
+          if (isListeningRef.current && recognitionRef.current) {
+            try {
+              recognitionRef.current.start();
+            } catch {
+              // ignore restart error
+            }
+          }
+        };
+
+        try {
+          recognition.start();
+          recognitionRef.current = recognition;
+        } catch {
+          // ignore
+        }
+      }
+
+      // Send 3-second 16kHz .wav + 1 JPEG video frame + transcript every 3s
+      chunkTimerRef.current = setInterval(() => {
+        flushAndAnalyzeChunk();
+      }, 3000);
+    } catch (err) {
+      stopProtection(false);
+      setInlineNotice(
+        err?.message && err.name !== 'NotAllowedError'
+          ? err.message
+          : "Select your call tab/window and enable 'Share audio' so KavachAI can listen to the caller.",
+      );
+    }
+  };
+
+  const handlePrimaryToggle = () => {
+    if (isListening) {
+      stopProtection(true);
+      setClearStatusTitle('Live Protection Stopped');
+    } else {
+      startProtection();
+    }
+  };
+
+  const handleEndCall = () => {
+    stopProtection(true);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setShowIntervention(false);
+    setClearStatusTitle('Call Protection Ended');
+    setSimpleExplanation(
+      'You ended the call safely. Call history has been saved — send it to your family WhatsApp or download the 1930 report.',
+    );
+  };
+
+  useEffect(() => {
+    return () => {
+      stopProtection(false);
+    };
+  }, [stopProtection]);
+
+  const isAiVoice = voiceType === 'AI_GENERATED';
+  const isFakeCall = callAuthenticity === 'FAKE_SCAM_CALL';
+  const isVideoAnomaly = videoVerdict === 'DEEPFAKE_ANOMALY';
+  const voiceDisplayConfidence = isAiVoice
+    ? aiVoiceConfidence
+    : Math.max(50, 100 - aiVoiceConfidence);
+  const callDisplayConfidence = isFakeCall
+    ? fakeCallConfidence
+    : Math.max(50, 100 - fakeCallConfidence);
+
+  return (
+    <div className="min-h-screen bg-obsidian text-[#F5F2EB] relative flex flex-col">
+      <ParticleBackground
+        threatLevel={hasAlert || isAiVoice || isFakeCall || isVideoAnomaly ? 'CRITICAL' : 'SAFE'}
+      />
+
+      {/* Hidden video & canvas elements for 1-frame JPEG sampling every 3s */}
+      <video ref={videoElRef} muted playsInline className="hidden" />
+      <canvas ref={canvasElRef} className="hidden" />
+
+      <Header
+        voiceMuted={voiceMuted}
+        onToggleMute={() => setVoiceMuted((m) => !m)}
+        backendConnected={backendConnected}
+        backendEngine={backendEngine}
+        onOpenReports={() => setShowReportModal(true)}
+        onOpenFamilyShield={() => setShowFamilyDrawer(true)}
+        familyConfigured={Boolean(familyConfig.familyWhatsapp)}
+      />
+
+      {/* Sleek Single-Screen Interface */}
+      <main className="relative z-10 flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 flex flex-col items-center justify-center gap-5 no-print">
+        {/* Centered Living Shield Orb */}
+        <LivingShieldOrb
+          analyserNode={analyserNode}
+          isListening={isListening}
+          isThreat={hasAlert || isAiVoice || isFakeCall || isVideoAnomaly}
+          statusTitle={clearStatusTitle}
+        />
+
+        {/* ONE Primary Action Button + Language Selector */}
+        <div className="flex flex-col items-center gap-3 w-full">
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={handlePrimaryToggle}
+              className={`px-8 py-4 rounded-2xl text-base sm:text-lg font-semibold inline-flex items-center gap-3 transition-all ${
+                isListening
+                  ? 'bg-gradient-to-r from-crimson to-rose-700 text-white shadow-crimson-glow hover:brightness-110'
+                  : 'gold-button shadow-gold-glow'
+              }`}
+            >
+              {isListening ? (
+                <>
+                  <PhoneOff className="w-5 h-5" />
+                  Stop Live Protection
+                </>
+              ) : (
+                <>
+                  <Shield className="w-5 h-5" />
+                  Protect Live Call
+                </>
+              )}
+            </button>
+
+            <div className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-espresso/90 border border-champagne/25 text-xs">
+              <Languages className="w-4 h-4 text-champagne-light" />
+              <select
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+                disabled={isListening}
+                aria-label="Call Language"
+                className="bg-transparent text-[#F5F2EB] focus:outline-none cursor-pointer disabled:opacity-60"
+              >
+                <option value="en-IN" className="bg-espresso">English (en-IN)</option>
+                <option value="hi-IN" className="bg-espresso">Hindi (hi-IN)</option>
+                <option value="kn-IN" className="bg-espresso">Kannada (kn-IN)</option>
+              </select>
+            </div>
+          </div>
+
+          {inlineNotice && (
+            <div className="max-w-xl w-full rounded-2xl border border-amber-500/45 bg-amber-500/12 px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm text-amber-200">
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-amber-400" />
+              <span>{inlineNotice}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Two Large Side-by-Side Status Badges */}
+        <section className="w-full grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {/* 1) Real vs AI Voice */}
+          <div
+            className={`luxury-glass rounded-2xl p-5 sm:p-6 flex items-center justify-between gap-4 border transition-all duration-300 ${
+              isAiVoice
+                ? 'border-crimson/65 shadow-crimson-glow bg-crimson/10'
+                : 'border-emerald-500/35'
+            }`}
+          >
+            <div className="flex items-center gap-3.5">
+              <div
+                className={`w-12 h-12 rounded-2xl flex items-center justify-center border shrink-0 ${
+                  isAiVoice
+                    ? 'bg-crimson/20 border-crimson/50 text-rose-300'
+                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                }`}
+              >
+                {isAiVoice ? <Bot className="w-6 h-6" /> : <UserCheck className="w-6 h-6" />}
+              </div>
+              <div>
+                <div className="text-[11px] font-mono uppercase tracking-widest text-[#A8A092]">
+                  Real vs. AI Voice
+                </div>
+                <div
+                  className={`font-serif text-lg sm:text-xl font-bold mt-0.5 ${
+                    isAiVoice ? 'text-rose-300' : 'text-emerald-300'
+                  }`}
+                >
+                  {isAiVoice ? 'AI Cloned Voice Detected' : 'Real Human Voice'}
+                </div>
+              </div>
+            </div>
+
+            <div className="text-right shrink-0">
+              <div
+                className={`font-serif text-2xl sm:text-3xl font-bold ${
+                  isAiVoice ? 'text-rose-300' : 'text-champagne-pale'
+                }`}
+              >
+                {voiceDisplayConfidence}%
+              </div>
+              <div className="text-[10px] font-mono uppercase text-[#8D8578]">Confidence</div>
+            </div>
+          </div>
+
+          {/* 2) Genuine vs Fake Call */}
+          <div
+            className={`luxury-glass rounded-2xl p-5 sm:p-6 flex items-center justify-between gap-4 border transition-all duration-300 ${
+              isFakeCall
+                ? 'border-crimson/65 shadow-crimson-glow bg-crimson/10'
+                : 'border-emerald-500/35'
+            }`}
+          >
+            <div className="flex items-center gap-3.5">
+              <div
+                className={`w-12 h-12 rounded-2xl flex items-center justify-center border shrink-0 ${
+                  isFakeCall
+                    ? 'bg-crimson/20 border-crimson/50 text-rose-300'
+                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                }`}
+              >
+                {isFakeCall ? (
+                  <ShieldAlert className="w-6 h-6" />
+                ) : (
+                  <CheckCircle2 className="w-6 h-6" />
+                )}
+              </div>
+              <div>
+                <div className="text-[11px] font-mono uppercase tracking-widest text-[#A8A092]">
+                  Genuine vs. Fake Call
+                </div>
+                <div
+                  className={`font-serif text-lg sm:text-xl font-bold mt-0.5 ${
+                    isFakeCall ? 'text-rose-300' : 'text-emerald-300'
+                  }`}
+                >
+                  {isFakeCall ? 'Fake / Scam Call Detected' : 'Genuine Call'}
+                </div>
+              </div>
+            </div>
+
+            <div className="text-right shrink-0">
+              <div
+                className={`font-serif text-2xl sm:text-3xl font-bold ${
+                  isFakeCall ? 'text-rose-300' : 'text-champagne-pale'
+                }`}
+              >
+                {callDisplayConfidence}%
+              </div>
+              <div className="text-[10px] font-mono uppercase text-[#8D8578]">Confidence</div>
+            </div>
+          </div>
+        </section>
+
+        {/* Feature B: 3rd Compact Video Deepfake Pill */}
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <div
+            className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full border text-xs font-mono ${
+              isVideoAnomaly
+                ? 'border-crimson/55 bg-crimson/15 text-rose-200'
+                : videoVerdict === 'AUTHENTIC'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  : 'border-champagne/25 bg-espresso/80 text-[#B8B0A2]'
+            }`}
+          >
+            <Video className="w-3.5 h-3.5" />
+            <span>
+              Video Feed:{' '}
+              {isVideoAnomaly
+                ? `Deepfake / Loop Anomaly (${videoConfidence}%)`
+                : videoVerdict === 'AUTHENTIC'
+                  ? 'Authentic'
+                  : 'Audio-Only / Waiting'}
+            </span>
+          </div>
+
+          {waMeUrl && (
+            <a
+              href={waMeUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-xs font-medium transition-colors"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              Send Call History to Family WhatsApp
+            </a>
+          )}
+        </div>
+
+        {/* Feature C: Safe Word Challenge Banner when AI Voice Clone detected */}
+        {isAiVoice && familyConfig.safeWordPrompt && (
+          <div className="w-full rounded-2xl border border-champagne/55 bg-champagne/12 px-5 py-3.5 flex items-center gap-3">
+            <KeyRound className="w-5 h-5 text-champagne-light shrink-0" />
+            <div className="text-xs sm:text-sm text-[#F5F2EB]">
+              <span className="font-mono uppercase text-[11px] text-champagne-pale mr-2 font-semibold">
+                Verify Caller Now:
+              </span>
+              {familyConfig.safeWordPrompt}
+            </div>
+          </div>
+        )}
+
+        {/* Plain-English Explanation */}
+        <div className="w-full luxury-glass rounded-2xl px-6 py-4 text-center space-y-1.5">
+          <p className="text-sm sm:text-base text-[#EDE8DF] leading-relaxed">
+            {simpleExplanation}
+          </p>
+          {liveTranscript && (
+            <p className="text-xs text-[#9E9587] truncate">
+              Heard: &ldquo;{liveTranscript}&rdquo;
+            </p>
+          )}
+        </div>
+      </main>
+
+      <footer className="relative z-10 border-t border-champagne/10 py-3.5 text-center text-xs text-[#736B5E] no-print">
+        KavachAI (kavach-ai.in) • 16kHz PCM Audio, Video Deepfake &amp; Family Shield • Helpline 1930
+      </footer>
+
+      {/* Full-Screen "Pause & Breathe" Warning Overlay */}
+      <InterventionModal
+        isOpen={showIntervention}
+        clearStatusTitle={clearStatusTitle}
+        simpleExplanation={simpleExplanation}
+        voiceType={voiceType}
+        aiVoiceConfidence={aiVoiceConfidence}
+        callAuthenticity={callAuthenticity}
+        fakeCallConfidence={fakeCallConfidence}
+        safeWordPrompt={familyConfig.safeWordPrompt}
+        waMeUrl={waMeUrl}
+        twilioSent={twilioSent}
+        onEndCall={handleEndCall}
+        onSaveReport={() => {
+          setShowIntervention(false);
+          setShowReportModal(true);
+        }}
+        onDismiss={() => setShowIntervention(false)}
+      />
+
+      {/* 1930 Cybercrime Report Modal */}
+      <Report1930Modal
+        isOpen={showReportModal}
+        onClose={() => setShowReportModal(false)}
+        transcript={liveTranscript}
+        aiVoiceConfidence={aiVoiceConfidence}
+        fakeCallConfidence={fakeCallConfidence}
+        flaggedPhrases={flaggedPhrases}
+      />
+
+      {/* Slide-Over Family Shield Setup & Call History Drawer */}
+      <FamilyShieldDrawer
+        isOpen={showFamilyDrawer}
+        onClose={() => setShowFamilyDrawer(false)}
+        familyConfig={familyConfig}
+        onSaveConfig={handleSaveFamilyConfig}
+        twilioConfigured={twilioConfigured}
+      />
+    </div>
+  );
+}
