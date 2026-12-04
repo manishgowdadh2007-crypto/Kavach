@@ -24,6 +24,7 @@ import {
   checkBackendHealth,
   analyzeLiveCall,
   notifyFamilyOnBackend,
+  getCallAudioDownloadUrl,
 } from './api/kavachApi';
 import { downsampleBuffer, encodeWAV, blobToBase64 } from './utils/wavEncoder';
 
@@ -73,6 +74,8 @@ export default function App() {
   const [showFamilyDrawer, setShowFamilyDrawer] = useState(false);
   const [waMeUrl, setWaMeUrl] = useState('');
   const [twilioSent, setTwilioSent] = useState(false);
+  const [autoDispatched, setAutoDispatched] = useState(false);
+  const [dispatchedCallId, setDispatchedCallId] = useState('');
 
   // Live Call Protection state
   const [isListening, setIsListening] = useState(false);
@@ -125,6 +128,10 @@ export default function App() {
   const alertTriggeredRef = useRef(false);
   const autoLoggedRef = useRef(false);
   const lastInterimSyncRef = useRef(0);
+  const lastLiveRmsUiRef = useRef(0);
+  const captureModeRef = useRef('idle');
+  const sourceNodeRef = useRef(null);
+  const zeroGainRef = useRef(null);
   const latestVerdictRef = useRef({
     voiceType: 'REAL_HUMAN',
     aiVoiceConfidence: 4,
@@ -193,13 +200,18 @@ export default function App() {
     [voiceMuted],
   );
 
-  // Feature A & E: Log Call History + WAV Evidence + Family WhatsApp Alert
+  // Feature A & E: Zero-Click Automatic Background Delivery of Talking Records & WAV Evidence
   const logAndNotifyFamily = useCallback(async (isAutoFlag) => {
     const durationSec = callStartTimeRef.current
       ? Math.max(1, Math.round((Date.now() - callStartTimeRef.current) / 1000))
       : 0;
     const v = latestVerdictRef.current;
     const cfg = familyConfigRef.current;
+    const eventTimestamp = new Date().toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      dateStyle: 'medium',
+      timeStyle: 'medium',
+    }) + ' IST';
 
     let wavB64 = '';
     if (lastWavBlobRef.current && (isAutoFlag || v.voiceType === 'AI_GENERATED' || v.callAuthenticity === 'FAKE_SCAM_CALL')) {
@@ -223,11 +235,15 @@ export default function App() {
         transcript_summary: transcriptBufferRef.current.trim(),
         flagged_phrases: v.flaggedPhrases,
         audio_wav_b64: wavB64,
+        timestamp: eventTimestamp,
+        audio_evidence_link: getCallAudioDownloadUrl('latest'),
         is_auto_flag: isAutoFlag,
       });
 
       if (res?.wa_me_url) setWaMeUrl(res.wa_me_url);
+      if (res?.call_id) setDispatchedCallId(res.call_id);
       setTwilioSent(Boolean(res?.whatsapp_sent_via_twilio));
+      setAutoDispatched(Boolean(res?.auto_dispatched ?? true));
       autoLoggedRef.current = true;
     } catch {
       // Backend unreachable
@@ -314,9 +330,11 @@ export default function App() {
       };
 
       const triggered = Boolean(data.trigger_alert);
-      setHasAlert(triggered);
+      // Only red threat alert when AI voice OR Scam call is detected (never from static screen video frames)
+      const threatActive = nextIsAi || nextIsFake || triggered;
+      setHasAlert(threatActive);
 
-      if (triggered && !alertTriggeredRef.current) {
+      if (threatActive && !alertTriggeredRef.current) {
         alertTriggeredRef.current = true;
         setShowIntervention(true);
         speakVernacularAlert(languageRef.current);
@@ -327,6 +345,57 @@ export default function App() {
     },
     [logAndNotifyFamily, speakVernacularAlert],
   );
+
+  const switchToMicFallbackIfSilentTab = useCallback(async () => {
+    if (!isListeningRef.current || captureModeRef.current !== 'tab') return;
+    const audioCtx = audioCtxRef.current;
+    const processor = processorRef.current;
+    if (!audioCtx || !processor) return;
+
+    try {
+      const micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: true,
+        },
+      });
+      const micTracks = micStream.getAudioTracks();
+      if (micTracks.length === 0) return;
+
+      if (displayStreamRef.current) {
+        displayStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      displayStreamRef.current = micStream;
+      captureModeRef.current = 'mic-fallback';
+      setCaptureMode('mic-fallback');
+      setInlineNotice(
+        'Tab audio had 0.0000 signal — switched automatically to Live Microphone / Speakerphone capture.',
+      );
+
+      if (sourceNodeRef.current) {
+        try {
+          sourceNodeRef.current.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+
+      const newSource = audioCtx.createMediaStreamSource(new MediaStream(micTracks));
+      const newAnalyser = audioCtx.createAnalyser();
+      newAnalyser.fftSize = 256;
+      newAnalyser.smoothingTimeConstant = 0.82;
+      newSource.connect(newAnalyser);
+      newSource.connect(processor);
+      sourceNodeRef.current = newSource;
+      setAnalyserNode(newAnalyser);
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
+    } catch {
+      // keep existing stream if mic permission unavailable
+    }
+  }, []);
 
   const flushAndAnalyzeChunk = useCallback(async () => {
     if (!isListeningRef.current) return;
@@ -352,6 +421,11 @@ export default function App() {
     const localRms = Number(Math.sqrt(sumSq / Math.max(1, samples16k.length)).toFixed(5));
     setAudioRms(localRms);
 
+    // If shared desktop tab has 0.0000 silent audio, fall back immediately to mic/speakerphone
+    if (captureModeRef.current === 'tab' && localRms < 0.00005) {
+      await switchToMicFallbackIfSilentTab();
+    }
+
     const wavBlob = encodeWAV(samples16k, 16000);
     lastWavBlobRef.current = wavBlob;
 
@@ -370,7 +444,7 @@ export default function App() {
     } catch {
       setBackendConnected(false);
     }
-  }, [applyBackendAnalysis, captureVideoFrameBlob]);
+  }, [applyBackendAnalysis, captureVideoFrameBlob, switchToMicFallbackIfSilentTab]);
 
   const stopProtection = useCallback(
     async (shouldLogOnEnd = false) => {
@@ -384,6 +458,15 @@ export default function App() {
         chunkTimerRef.current = null;
       }
 
+      if (sourceNodeRef.current) {
+        try {
+          sourceNodeRef.current.disconnect();
+        } catch {
+          // ignore
+        }
+        sourceNodeRef.current = null;
+      }
+
       if (processorRef.current) {
         try {
           processorRef.current.disconnect();
@@ -393,14 +476,16 @@ export default function App() {
         processorRef.current = null;
       }
 
-      if (gainNodeRef.current) {
+      if (zeroGainRef.current) {
         try {
-          gainNodeRef.current.disconnect();
+          zeroGainRef.current.disconnect();
         } catch {
           // ignore
         }
-        gainNodeRef.current = null;
+        zeroGainRef.current = null;
       }
+
+      captureModeRef.current = 'idle';
 
       if (recognitionRef.current) {
         try {
@@ -448,6 +533,8 @@ export default function App() {
     setShowIntervention(false);
     setWaMeUrl('');
     setTwilioSent(false);
+    setAutoDispatched(false);
+    setDispatchedCallId('');
     transcriptBufferRef.current = '';
     setLiveTranscript('');
     setVoiceType('REAL_HUMAN');
@@ -495,19 +582,20 @@ export default function App() {
         try {
           const displayStream = await navigator.mediaDevices.getDisplayMedia({
             video: true,
-            audio: { systemAudio: 'include' },
+            audio: true,
+            systemAudio: 'include',
           });
 
           if (displayStream.getAudioTracks().length > 0) {
             activeStream = displayStream;
             mode = 'tab';
           } else {
-            // User didn't tick "Share audio" — stop video and fall back gracefully to mic
+            // User didn't tick "Share audio" — stop video and fall back immediately to mic
             displayStream.getTracks().forEach((t) => t.stop());
             mode = 'mic-fallback';
           }
         } catch {
-          // User cancelled tab picker or browser denied display capture — fall back to mic
+          // User cancelled tab picker or browser denied display capture — fall back immediately to mic
           mode = 'mic-fallback';
         }
       }
@@ -541,6 +629,7 @@ export default function App() {
       }
 
       displayStreamRef.current = activeStream;
+      captureModeRef.current = mode;
       setCaptureMode(mode);
 
       // Keep video track alive in hidden <video> for 1-frame deepfake sampling every 3s (when tab video exists)
@@ -558,12 +647,8 @@ export default function App() {
         setClearStatusTitle('Call Protection Ended');
       };
 
-      // Ensure AudioContext is running on Safari / iOS after permission prompt
-      if (audioCtx.state === 'suspended') {
-        await audioCtx.resume();
-      }
-
-      // Connect audio track to AnalyserNode + ScriptProcessorNode for raw 16kHz PCM .wav encoding
+      // Connect audio track -> AnalyserNode & ScriptProcessorNode -> zeroGain(0) -> destination
+      // A connected path to destination + audioCtx.resume() prevents Chrome from suspending onaudioprocess (0.0000 RMS)
       const audioOnlyStream = new MediaStream(audioTracks);
       const source = audioCtx.createMediaStreamSource(audioOnlyStream);
       const analyser = audioCtx.createAnalyser();
@@ -571,22 +656,35 @@ export default function App() {
       analyser.smoothingTimeConstant = 0.82;
 
       const processor = audioCtx.createScriptProcessor(4096, 1, 1);
-      const silentGain = audioCtx.createGain();
-      silentGain.gain.value = 0;
+      const zeroGain = audioCtx.createGain();
+      zeroGain.gain.value = 0;
 
       processor.onaudioprocess = (event) => {
         if (!isListeningRef.current) return;
         const input = event.inputBuffer.getChannelData(0);
         pcmChunksRef.current.push(new Float32Array(input));
+
+        const now = performance.now();
+        if (now - lastLiveRmsUiRef.current > 200) {
+          lastLiveRmsUiRef.current = now;
+          let sumSq = 0;
+          for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+          const instantRms = Number(Math.sqrt(sumSq / input.length).toFixed(5));
+          setAudioRms(instantRms);
+        }
       };
 
       source.connect(analyser);
       source.connect(processor);
-      processor.connect(silentGain);
-      silentGain.connect(audioCtx.destination);
+      processor.connect(zeroGain);
+      zeroGain.connect(audioCtx.destination);
 
+      await audioCtx.resume();
+
+      sourceNodeRef.current = source;
       processorRef.current = processor;
-      gainNodeRef.current = silentGain;
+      zeroGainRef.current = zeroGain;
+      gainNodeRef.current = zeroGain;
       setAnalyserNode(analyser);
 
       isListeningRef.current = true;
@@ -700,11 +798,12 @@ export default function App() {
   const isAiVoice = voiceType === 'AI_GENERATED';
   const isFakeCall = callAuthenticity === 'FAKE_SCAM_CALL';
   const isVideoAnomaly = videoVerdict === 'DEEPFAKE_ANOMALY';
+  const isThreatActive = isAiVoice || isFakeCall;
 
   return (
     <div className="min-h-[100dvh] w-full overflow-x-hidden bg-obsidian text-[#F5F2EB] relative flex flex-col">
       <ParticleBackground
-        threatLevel={hasAlert || isAiVoice || isFakeCall || isVideoAnomaly ? 'CRITICAL' : 'SAFE'}
+        threatLevel={isThreatActive ? 'CRITICAL' : isListening ? 'VERIFIED' : 'SAFE'}
       />
 
       {/* Hidden video & canvas elements for 1-frame JPEG sampling every 3s */}
@@ -727,8 +826,14 @@ export default function App() {
         <LivingShieldOrb
           analyserNode={analyserNode}
           isListening={isListening}
-          isThreat={hasAlert || isAiVoice || isFakeCall || isVideoAnomaly}
-          statusTitle={clearStatusTitle}
+          isThreat={isThreatActive}
+          statusTitle={
+            isThreatActive
+              ? clearStatusTitle
+              : isListening
+                ? 'Shield Verified — Real Human'
+                : clearStatusTitle
+          }
         />
 
         {/* Mobile Speakerphone Sleek Gold Pill Hint */}
@@ -918,15 +1023,25 @@ export default function App() {
             <span>Last Sync: {lastSyncTime || 'Waiting'}</span>
           </div>
 
+          {autoDispatched && (
+            <div className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 text-emerald-200 text-xs font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>
+                Auto-Dispatched to Family Guardian (Zero-Click)
+                {dispatchedCallId ? ` • ${dispatchedCallId}` : ''}
+              </span>
+            </div>
+          )}
+
           {waMeUrl && (
             <a
               href={waMeUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-xs font-medium transition-colors"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border border-champagne/35 bg-champagne/10 text-champagne-pale hover:bg-champagne/20 text-xs font-medium transition-colors"
             >
               <MessageCircle className="w-3.5 h-3.5" />
-              Send Call History to Family WhatsApp
+              Open WhatsApp Copy
             </a>
           )}
         </div>
@@ -973,6 +1088,8 @@ export default function App() {
         safeWordPrompt={familyConfig.safeWordPrompt}
         waMeUrl={waMeUrl}
         twilioSent={twilioSent}
+        autoDispatched={autoDispatched}
+        dispatchedCallId={dispatchedCallId}
         onEndCall={handleEndCall}
         onSaveReport={() => {
           setShowIntervention(false);

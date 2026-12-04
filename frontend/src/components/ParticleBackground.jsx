@@ -44,7 +44,12 @@ export default function ParticleBackground({ threatLevel = 'SAFE' }) {
     const render = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      const accentRgb = threatLevel === 'CRITICAL' ? '225, 29, 72' : '212, 175, 55';
+      const accentRgb =
+        threatLevel === 'CRITICAL'
+          ? '225, 29, 72'
+          : threatLevel === 'VERIFIED'
+            ? '16, 185, 129'
+            : '212, 175, 55';
 
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];
@@ -98,10 +103,12 @@ export default function ParticleBackground({ threatLevel = 'SAFE' }) {
       <div
         className={`absolute -top-48 left-1/2 -translate-x-1/2 w-[900px] h-[520px] rounded-full blur-[140px] transition-colors duration-700 ${
           threatLevel === 'CRITICAL'
-            ? 'bg-crimson/15'
-            : threatLevel === 'SUSPICIOUS'
-              ? 'bg-amber-500/10'
-              : 'bg-champagne/10'
+            ? 'bg-crimson/18'
+            : threatLevel === 'VERIFIED'
+              ? 'bg-emerald-500/14'
+              : threatLevel === 'SUSPICIOUS'
+                ? 'bg-amber-500/10'
+                : 'bg-champagne/10'
         }`}
       />
       <canvas ref={canvasRef} className="w-full h-full opacity-70" />

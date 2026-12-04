@@ -37,8 +37,16 @@ export default function LivingShieldOrb({
 
       phase += isListening ? 0.08 : 0.025;
 
-      const primaryRgb = isThreat ? '225, 29, 72' : '212, 175, 55';
-      const highlightRgb = isThreat ? '251, 113, 133' : '243, 229, 171';
+      const primaryRgb = isThreat
+        ? '225, 29, 72'
+        : isListening
+          ? '16, 185, 129'
+          : '212, 175, 55';
+      const highlightRgb = isThreat
+        ? '251, 113, 133'
+        : isListening
+          ? '52, 211, 153'
+          : '243, 229, 171';
 
       // Ambient outer glow
       const glowRadius = 118 + avgEnergy * 42;
@@ -112,21 +120,33 @@ export default function LivingShieldOrb({
         <div
           className={`absolute w-24 h-24 sm:w-28 sm:h-28 md:w-32 md:h-32 rounded-full flex flex-col items-center justify-center border transition-all duration-500 ${
             isThreat
-              ? 'bg-gradient-to-br from-crimson/35 via-espresso to-obsidian border-crimson/70 shadow-crimson-glow'
+              ? 'bg-gradient-to-br from-crimson/40 via-espresso to-obsidian border-crimson/80 shadow-crimson-glow animate-pulse'
               : isListening
-                ? 'bg-gradient-to-br from-champagne/25 via-espresso to-obsidian border-champagne/75 shadow-gold-glow'
+                ? 'bg-gradient-to-br from-emerald-500/30 via-espresso to-obsidian border-emerald-400/75 shadow-[0_0_35px_-4px_rgba(16,185,129,0.5)]'
                 : 'bg-gradient-to-br from-champagne/15 via-espresso to-obsidian border-champagne/40 shadow-gold-glow'
           }`}
         >
           {isThreat ? (
             <ShieldAlert className="w-8 h-8 sm:w-10 sm:h-10 md:w-11 md:h-11 text-rose-300 animate-pulse" />
           ) : isListening ? (
-            <ShieldCheck className="w-8 h-8 sm:w-10 sm:h-10 md:w-11 md:h-11 text-champagne-pale" />
+            <ShieldCheck className="w-8 h-8 sm:w-10 sm:h-10 md:w-11 md:h-11 text-emerald-300" />
           ) : (
             <Shield className="w-8 h-8 sm:w-10 sm:h-10 md:w-11 md:h-11 text-champagne-light" />
           )}
-          <span className="mt-1 text-[9px] sm:text-[10px] font-mono uppercase tracking-[0.16em] text-champagne-pale/90 text-center px-1">
-            {isThreat ? 'Threat Alert' : isListening ? 'Listening' : 'Shield Armed'}
+          <span
+            className={`mt-1 text-[8px] sm:text-[9px] font-mono uppercase tracking-[0.12em] text-center px-1.5 leading-tight ${
+              isThreat
+                ? 'text-rose-200 font-semibold'
+                : isListening
+                  ? 'text-emerald-200 font-semibold'
+                  : 'text-champagne-pale/90'
+            }`}
+          >
+            {isThreat
+              ? 'AI Voice / Threat Alert'
+              : isListening
+                ? 'Shield Verified — Real Human'
+                : 'Shield Armed'}
           </span>
         </div>
       </div>
@@ -134,7 +154,11 @@ export default function LivingShieldOrb({
       {statusTitle && (
         <p
           className={`mt-1.5 font-serif text-base sm:text-xl font-semibold tracking-tight text-center px-2 ${
-            isThreat ? 'text-rose-300' : 'text-champagne-pale'
+            isThreat
+              ? 'text-rose-300'
+              : isListening
+                ? 'text-emerald-300'
+                : 'text-champagne-pale'
           }`}
         >
           {statusTitle}

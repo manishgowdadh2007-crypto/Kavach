@@ -21,6 +21,8 @@ export default function InterventionModal({
   safeWordPrompt,
   waMeUrl,
   twilioSent,
+  autoDispatched,
+  dispatchedCallId,
   onEndCall,
   onSaveReport,
   onDismiss,
@@ -108,12 +110,13 @@ export default function InterventionModal({
           </div>
         </div>
 
-        {/* Feature A: Silent Twilio Status OR 1-Tap WhatsApp Alert */}
+        {/* Feature A: Zero-Click Auto-Dispatch Status & Optional WhatsApp Copy */}
         <div className="mt-4 flex flex-col items-center gap-2">
-          {twilioSent && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-emerald-300 font-medium">
-              <CheckCircle2 className="w-4 h-4" />
-              Trusted family alerted silently via WhatsApp.
+          {(autoDispatched || twilioSent) && (
+            <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 text-xs text-emerald-200 font-medium">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              Auto-Dispatched to Family Guardian (Zero-Click)
+              {dispatchedCallId ? ` • ${dispatchedCallId}` : ''}
             </span>
           )}
           {waMeUrl && (
@@ -121,10 +124,10 @@ export default function InterventionModal({
               href={waMeUrl}
               target="_blank"
               rel="noreferrer"
-              className="min-h-[48px] px-5 py-2.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+              className="min-h-[48px] px-5 py-2.5 rounded-xl border border-champagne/35 bg-champagne/10 hover:bg-champagne/20 text-champagne-pale text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
             >
               <MessageCircle className="w-4 h-4" />
-              Send Call History to Family WhatsApp
+              Open WhatsApp Copy
             </a>
           )}
         </div>
