@@ -76,18 +76,18 @@ export default function FamilyShieldDrawer({
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-obsidian/75 backdrop-blur-sm no-print">
-      <div className="w-full max-w-lg h-full bg-gradient-to-b from-espresso via-[#100F0E] to-obsidian border-l border-champagne/25 shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full sm:w-[440px] h-[100dvh] bg-gradient-to-b from-espresso via-[#100F0E] to-obsidian border-l border-champagne/25 shadow-2xl flex flex-col overflow-hidden">
         {/* Drawer Header */}
-        <div className="px-6 py-5 border-b border-champagne/15 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-champagne/15 border border-champagne/40 flex items-center justify-center text-champagne-light">
+        <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-champagne/15 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-champagne/15 border border-champagne/40 flex items-center justify-center text-champagne-light shrink-0">
               <Users className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="font-serif text-xl font-bold text-[#F5F2EB]">
+            <div className="min-w-0">
+              <h2 className="font-serif text-lg sm:text-xl font-bold text-[#F5F2EB] truncate">
                 Family Shield Setup
               </h2>
-              <p className="text-xs text-[#A8A092]">
+              <p className="text-xs text-[#A8A092] truncate">
                 WhatsApp Intimation, Safe Word &amp; Call History
               </p>
             </div>
@@ -97,9 +97,9 @@ export default function FamilyShieldDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close Family Shield Drawer"
-            className="p-2 rounded-xl border border-champagne/20 bg-obsidian/70 text-[#A8A092] hover:text-[#F5F2EB]"
+            className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-xl border border-champagne/20 bg-obsidian/70 text-[#A8A092] hover:text-[#F5F2EB] shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -155,7 +155,7 @@ export default function FamilyShieldDrawer({
             <div className="flex items-center gap-3">
               <button
                 type="submit"
-                className="gold-button px-5 py-2.5 rounded-xl text-xs sm:text-sm inline-flex items-center gap-2"
+                className="min-h-[48px] gold-button px-5 py-2.5 rounded-xl text-xs sm:text-sm inline-flex items-center gap-2"
               >
                 <Save className="w-4 h-4" />
                 Save Family Shield

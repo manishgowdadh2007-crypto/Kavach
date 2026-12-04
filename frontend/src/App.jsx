@@ -11,6 +11,7 @@ import {
   Video,
   KeyRound,
   MessageCircle,
+  Smartphone,
 } from 'lucide-react';
 import ParticleBackground from './components/ParticleBackground';
 import Header from './components/Header';
@@ -35,6 +36,13 @@ const VERNACULAR_WARNINGS = {
 };
 
 const FAMILY_STORAGE_KEY = 'kavach_family_shield_v1';
+
+function isMobileDevice() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isTouchMac = navigator.maxTouchPoints > 1 && /Macintosh/i.test(ua);
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(ua) || isTouchMac;
+}
 
 function loadSavedFamilyConfig() {
   try {
@@ -67,6 +75,7 @@ export default function App() {
 
   // Live Call Protection state
   const [isListening, setIsListening] = useState(false);
+  const [captureMode, setCaptureMode] = useState('idle'); // 'idle' | 'tab' | 'mobile' | 'mic-fallback'
   const [inlineNotice, setInlineNotice] = useState('');
   const [analyserNode, setAnalyserNode] = useState(null);
   const [liveTranscript, setLiveTranscript] = useState('');
@@ -317,6 +326,7 @@ export default function App() {
       const wasActive = isListeningRef.current;
       isListeningRef.current = false;
       setIsListening(false);
+      setCaptureMode('idle');
 
       if (chunkTimerRef.current) {
         clearInterval(chunkTimerRef.current);
@@ -392,33 +402,91 @@ export default function App() {
     sessionIdRef.current = `sess-${Date.now()}`;
     callStartTimeRef.current = Date.now();
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setInlineNotice(
-        'Your browser does not support call audio sharing. Please use desktop Chrome or Edge.',
+        'Microphone/Audio API is unavailable in this browser context. Please open KavachAI over HTTPS or localhost.',
       );
       return;
     }
 
-    try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: { systemAudio: 'include' },
-      });
+    // Unlock AudioContext directly inside user click gesture (required for iOS / Safari)
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+      setInlineNotice('Web Audio API is not supported in this browser.');
+      return;
+    }
 
-      const audioTracks = displayStream.getAudioTracks();
+    const audioCtx = new AudioContextClass();
+    audioCtxRef.current = audioCtx;
+    try {
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
+    } catch {
+      // Continue and retry resume below
+    }
+
+    const mobileUA = isMobileDevice();
+    let activeStream = null;
+    let mode = 'mobile';
+
+    try {
+      if (!mobileUA && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
+        // Desktop Tab/System Audio Mode
+        try {
+          const displayStream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: { systemAudio: 'include' },
+          });
+
+          if (displayStream.getAudioTracks().length > 0) {
+            activeStream = displayStream;
+            mode = 'tab';
+          } else {
+            // User didn't tick "Share audio" — stop video and fall back gracefully to mic
+            displayStream.getTracks().forEach((t) => t.stop());
+            mode = 'mic-fallback';
+          }
+        } catch {
+          // User cancelled tab picker or browser denied display capture — fall back to mic
+          mode = 'mic-fallback';
+        }
+      }
+
+      if (!activeStream) {
+        // Mobile Speakerphone / Mic Mode (or Desktop Mic Fallback)
+        activeStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: true,
+          },
+        });
+        if (mobileUA) {
+          mode = 'mobile';
+        } else if (mode === 'mic-fallback') {
+          setInlineNotice(
+            'Tab audio was not shared — switched seamlessly to Live Microphone / Speakerphone mode.',
+          );
+        } else {
+          mode = 'mobile';
+        }
+      }
+
+      const audioTracks = activeStream.getAudioTracks();
       if (audioTracks.length === 0) {
-        displayStream.getTracks().forEach((t) => t.stop());
-        setInlineNotice(
-          "Select your call tab/window and enable 'Share audio' so KavachAI can listen to the caller.",
-        );
+        activeStream.getTracks().forEach((t) => t.stop());
+        await stopProtection(false);
+        setInlineNotice('No audio track detected. Please allow microphone or call audio access.');
         return;
       }
 
-      displayStreamRef.current = displayStream;
+      displayStreamRef.current = activeStream;
+      setCaptureMode(mode);
 
-      // Keep video track alive in hidden <video> for 1-frame deepfake sampling every 3s
-      if (videoElRef.current && displayStream.getVideoTracks().length > 0) {
-        videoElRef.current.srcObject = displayStream;
+      // Keep video track alive in hidden <video> for 1-frame deepfake sampling every 3s (when tab video exists)
+      if (videoElRef.current && activeStream.getVideoTracks().length > 0) {
+        videoElRef.current.srcObject = activeStream;
         try {
           await videoElRef.current.play();
         } catch {
@@ -428,15 +496,16 @@ export default function App() {
 
       audioTracks[0].onended = () => {
         stopProtection(true);
-        setClearStatusTitle('Call Audio Sharing Ended');
+        setClearStatusTitle('Call Protection Ended');
       };
 
-      // AudioContext + AnalyserNode + ScriptProcessorNode for raw 16kHz PCM .wav encoding
-      const audioOnlyStream = new MediaStream(audioTracks);
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      const audioCtx = new AudioContextClass();
-      audioCtxRef.current = audioCtx;
+      // Ensure AudioContext is running on Safari / iOS after permission prompt
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
 
+      // Connect audio track to AnalyserNode + ScriptProcessorNode for raw 16kHz PCM .wav encoding
+      const audioOnlyStream = new MediaStream(audioTracks);
       const source = audioCtx.createMediaStreamSource(audioOnlyStream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 256;
@@ -465,59 +534,60 @@ export default function App() {
       setIsListening(true);
       setClearStatusTitle('Listening to Live Call...');
       setSimpleExplanation(
-        'Streaming 16kHz PCM audio & video frames every 3 seconds for AI voice, deepfake, and scam checks.',
+        mode === 'tab'
+          ? 'Streaming 16kHz PCM audio & video frames every 3 seconds for AI voice, deepfake, and scam checks.'
+          : 'Streaming 16kHz PCM speakerphone audio every 3 seconds for AI voice and scam checks.',
       );
 
-      // Start SpeechRecognition (en-IN / hi-IN / kn-IN)
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (SpeechRecognition) {
-        const recognition = new SpeechRecognition();
-        recognition.lang = languageRef.current;
-        recognition.continuous = true;
-        recognition.interimResults = true;
+      // Cross-browser guarded SpeechRecognition (Firefox / iOS Safari without SpeechRecognition still stream WAV cleanly)
+      try {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (SpeechRecognition) {
+          const recognition = new SpeechRecognition();
+          recognition.lang = languageRef.current;
+          recognition.continuous = true;
+          recognition.interimResults = true;
 
-        recognition.onresult = (event) => {
-          let combined = '';
-          for (let i = 0; i < event.results.length; i++) {
-            combined += event.results[i][0].transcript + ' ';
-          }
-          const cleaned = combined.trim();
-          transcriptBufferRef.current = cleaned;
-          setLiveTranscript(cleaned);
-        };
-
-        recognition.onerror = () => {
-          // Non-fatal: 16kHz WAV deepfake detection continues independently
-        };
-
-        recognition.onend = () => {
-          if (isListeningRef.current && recognitionRef.current) {
-            try {
-              recognitionRef.current.start();
-            } catch {
-              // ignore restart error
+          recognition.onresult = (event) => {
+            let combined = '';
+            for (let i = 0; i < event.results.length; i++) {
+              combined += event.results[i][0].transcript + ' ';
             }
-          }
-        };
+            const cleaned = combined.trim();
+            transcriptBufferRef.current = cleaned;
+            setLiveTranscript(cleaned);
+          };
 
-        try {
+          recognition.onerror = () => {
+            // Non-fatal: 16kHz WAV deepfake detection continues independently
+          };
+
+          recognition.onend = () => {
+            if (isListeningRef.current && recognitionRef.current) {
+              try {
+                recognitionRef.current.start();
+              } catch {
+                // ignore restart error
+              }
+            }
+          };
+
           recognition.start();
           recognitionRef.current = recognition;
-        } catch {
-          // ignore
         }
+      } catch {
+        // Safe no-op when SpeechRecognition is unsupported
       }
 
-      // Send 3-second 16kHz .wav + 1 JPEG video frame + transcript every 3s
+      // Send 3-second 16kHz .wav + optional JPEG frame + transcript every 3s
       chunkTimerRef.current = setInterval(() => {
         flushAndAnalyzeChunk();
       }, 3000);
     } catch (err) {
-      stopProtection(false);
+      await stopProtection(false);
       setInlineNotice(
-        err?.message && err.name !== 'NotAllowedError'
-          ? err.message
-          : "Select your call tab/window and enable 'Share audio' so KavachAI can listen to the caller.",
+        err?.message ||
+          'Please allow microphone access so KavachAI can listen to the speakerphone call.',
       );
     }
   };
@@ -560,7 +630,7 @@ export default function App() {
     : Math.max(50, 100 - fakeCallConfidence);
 
   return (
-    <div className="min-h-screen bg-obsidian text-[#F5F2EB] relative flex flex-col">
+    <div className="min-h-[100dvh] w-full overflow-x-hidden bg-obsidian text-[#F5F2EB] relative flex flex-col">
       <ParticleBackground
         threatLevel={hasAlert || isAiVoice || isFakeCall || isVideoAnomaly ? 'CRITICAL' : 'SAFE'}
       />
@@ -580,7 +650,7 @@ export default function App() {
       />
 
       {/* Sleek Single-Screen Interface */}
-      <main className="relative z-10 flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 flex flex-col items-center justify-center gap-5 no-print">
+      <main className="relative z-10 flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-8 flex flex-col items-center justify-center gap-4 sm:gap-5 no-print">
         {/* Centered Living Shield Orb */}
         <LivingShieldOrb
           analyserNode={analyserNode}
@@ -589,13 +659,23 @@ export default function App() {
           statusTitle={clearStatusTitle}
         />
 
+        {/* Mobile Speakerphone Sleek Gold Pill Hint */}
+        {isListening && (captureMode === 'mobile' || captureMode === 'mic-fallback') && (
+          <div className="max-w-xl w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full border border-champagne/45 bg-champagne/12 text-champagne-pale text-xs sm:text-sm font-medium text-center shadow-gold-glow">
+            <Smartphone className="w-4 h-4 text-champagne-light shrink-0" />
+            <span>
+              Mobile Guardian Active — Put your call on Speakerphone to analyze the caller&apos;s voice.
+            </span>
+          </div>
+        )}
+
         {/* ONE Primary Action Button + Language Selector */}
         <div className="flex flex-col items-center gap-3 w-full">
-          <div className="flex flex-wrap items-center justify-center gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-3 w-full sm:w-auto">
             <button
               type="button"
               onClick={handlePrimaryToggle}
-              className={`px-8 py-4 rounded-2xl text-base sm:text-lg font-semibold inline-flex items-center gap-3 transition-all ${
+              className={`min-h-[48px] w-full sm:w-auto px-7 py-3.5 rounded-2xl text-base sm:text-lg font-semibold inline-flex items-center justify-center gap-3 transition-all ${
                 isListening
                   ? 'bg-gradient-to-r from-crimson to-rose-700 text-white shadow-crimson-glow hover:brightness-110'
                   : 'gold-button shadow-gold-glow'
@@ -614,8 +694,8 @@ export default function App() {
               )}
             </button>
 
-            <div className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-espresso/90 border border-champagne/25 text-xs">
-              <Languages className="w-4 h-4 text-champagne-light" />
+            <div className="min-h-[48px] w-full sm:w-auto flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-espresso/90 border border-champagne/25 text-sm">
+              <Languages className="w-4 h-4 text-champagne-light shrink-0" />
               <select
                 value={language}
                 onChange={(e) => setLanguage(e.target.value)}
@@ -639,18 +719,18 @@ export default function App() {
         </div>
 
         {/* Two Large Side-by-Side Status Badges */}
-        <section className="w-full grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <section className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
           {/* 1) Real vs AI Voice */}
           <div
-            className={`luxury-glass rounded-2xl p-5 sm:p-6 flex items-center justify-between gap-4 border transition-all duration-300 ${
+            className={`luxury-glass rounded-2xl p-4 sm:p-6 flex items-center justify-between gap-3 sm:gap-4 border transition-all duration-300 ${
               isAiVoice
                 ? 'border-crimson/65 shadow-crimson-glow bg-crimson/10'
                 : 'border-emerald-500/35'
             }`}
           >
-            <div className="flex items-center gap-3.5">
+            <div className="flex items-center gap-3">
               <div
-                className={`w-12 h-12 rounded-2xl flex items-center justify-center border shrink-0 ${
+                className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center border shrink-0 ${
                   isAiVoice
                     ? 'bg-crimson/20 border-crimson/50 text-rose-300'
                     : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
@@ -663,7 +743,7 @@ export default function App() {
                   Real vs. AI Voice
                 </div>
                 <div
-                  className={`font-serif text-lg sm:text-xl font-bold mt-0.5 ${
+                  className={`font-serif text-base sm:text-lg font-bold mt-0.5 ${
                     isAiVoice ? 'text-rose-300' : 'text-emerald-300'
                   }`}
                 >
@@ -686,15 +766,15 @@ export default function App() {
 
           {/* 2) Genuine vs Fake Call */}
           <div
-            className={`luxury-glass rounded-2xl p-5 sm:p-6 flex items-center justify-between gap-4 border transition-all duration-300 ${
+            className={`luxury-glass rounded-2xl p-4 sm:p-6 flex items-center justify-between gap-3 sm:gap-4 border transition-all duration-300 ${
               isFakeCall
                 ? 'border-crimson/65 shadow-crimson-glow bg-crimson/10'
                 : 'border-emerald-500/35'
             }`}
           >
-            <div className="flex items-center gap-3.5">
+            <div className="flex items-center gap-3">
               <div
-                className={`w-12 h-12 rounded-2xl flex items-center justify-center border shrink-0 ${
+                className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center border shrink-0 ${
                   isFakeCall
                     ? 'bg-crimson/20 border-crimson/50 text-rose-300'
                     : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
@@ -711,7 +791,7 @@ export default function App() {
                   Genuine vs. Fake Call
                 </div>
                 <div
-                  className={`font-serif text-lg sm:text-xl font-bold mt-0.5 ${
+                  className={`font-serif text-base sm:text-lg font-bold mt-0.5 ${
                     isFakeCall ? 'text-rose-300' : 'text-emerald-300'
                   }`}
                 >

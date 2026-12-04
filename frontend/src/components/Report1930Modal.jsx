@@ -150,7 +150,7 @@ export default function Report1930Modal({
             <button
               type="submit"
               disabled={saving}
-              className="gold-button px-5 py-2.5 rounded-xl text-xs sm:text-sm inline-flex items-center gap-2 disabled:opacity-60"
+              className="min-h-[48px] gold-button px-5 py-2.5 rounded-xl text-xs sm:text-sm inline-flex items-center gap-2 disabled:opacity-60"
             >
               <Save className="w-4 h-4" />
               {saving ? 'Saving Report...' : 'Save 1930 Report'}
@@ -159,7 +159,7 @@ export default function Report1930Modal({
             <button
               type="button"
               onClick={handleCopy}
-              className="px-4 py-2.5 rounded-xl border border-champagne/30 bg-espresso text-xs sm:text-sm text-champagne-pale hover:border-champagne inline-flex items-center gap-2"
+              className="min-h-[48px] px-4 py-2.5 rounded-xl border border-champagne/30 bg-espresso text-xs sm:text-sm text-champagne-pale hover:border-champagne inline-flex items-center gap-2"
             >
               {copied ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
               {copied ? 'Copied' : 'Copy Summary'}
@@ -168,7 +168,7 @@ export default function Report1930Modal({
             <button
               type="button"
               onClick={() => window.print()}
-              className="px-4 py-2.5 rounded-xl border border-champagne/30 bg-champagne/10 text-xs sm:text-sm text-champagne-pale hover:bg-champagne/20 inline-flex items-center gap-2"
+              className="min-h-[48px] px-4 py-2.5 rounded-xl border border-champagne/30 bg-champagne/10 text-xs sm:text-sm text-champagne-pale hover:bg-champagne/20 inline-flex items-center gap-2"
             >
               <Printer className="w-4 h-4" />
               Print Report

@@ -82,22 +82,22 @@ export default function Header({
           <button
             type="button"
             onClick={onOpenFamilyShield}
-            className={`px-3 py-1.5 rounded-xl border text-xs inline-flex items-center gap-1.5 transition-colors ${
+            className={`min-h-[48px] px-3 sm:px-3.5 rounded-xl border text-xs inline-flex items-center gap-1.5 transition-colors ${
               familyConfigured
                 ? 'border-champagne/45 bg-champagne/15 text-champagne-pale hover:bg-champagne/25'
                 : 'border-champagne/25 bg-espresso/80 text-[#D6CFC2] hover:border-champagne/50'
             }`}
           >
-            <Users className="w-3.5 h-3.5 text-champagne-light" />
-            <span>Family Shield Setup</span>
+            <Users className="w-4 h-4 text-champagne-light shrink-0" />
+            <span className="hidden xs:inline sm:inline">Family Shield</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenReports}
-            className="px-3 py-1.5 rounded-xl border border-champagne/25 bg-espresso/80 text-xs text-champagne-pale hover:border-champagne/55 inline-flex items-center gap-1.5 transition-colors"
+            className="min-h-[48px] px-3 sm:px-3.5 rounded-xl border border-champagne/25 bg-espresso/80 text-xs text-champagne-pale hover:border-champagne/55 inline-flex items-center gap-1.5 transition-colors"
           >
-            <FileText className="w-3.5 h-3.5" />
+            <FileText className="w-4 h-4 shrink-0" />
             <span className="hidden sm:inline">1930</span>
           </button>
 
@@ -105,7 +105,7 @@ export default function Header({
             type="button"
             onClick={onToggleMute}
             title={voiceMuted ? 'Unmute Voice Alert' : 'Mute Voice Alert'}
-            className="p-2 rounded-xl border border-champagne/20 bg-espresso/80 text-[#D6CFC2] hover:text-champagne-light hover:border-champagne/45 transition-colors"
+            className="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-xl border border-champagne/20 bg-espresso/80 text-[#D6CFC2] hover:text-champagne-light hover:border-champagne/45 transition-colors"
           >
             {voiceMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
           </button>

@@ -100,7 +100,7 @@ export default function LivingShieldOrb({
 
   return (
     <div className="flex flex-col items-center justify-center">
-      <div className="relative w-[270px] h-[270px] sm:w-[300px] sm:h-[300px] flex items-center justify-center">
+      <div className="relative w-44 h-44 sm:w-56 sm:h-56 md:w-64 md:h-64 flex items-center justify-center">
         <canvas
           ref={canvasRef}
           width={320}
@@ -110,7 +110,7 @@ export default function LivingShieldOrb({
 
         {/* Center Shield Core */}
         <div
-          className={`absolute w-32 h-32 rounded-full flex flex-col items-center justify-center border transition-all duration-500 ${
+          className={`absolute w-24 h-24 sm:w-28 sm:h-28 md:w-32 md:h-32 rounded-full flex flex-col items-center justify-center border transition-all duration-500 ${
             isThreat
               ? 'bg-gradient-to-br from-crimson/35 via-espresso to-obsidian border-crimson/70 shadow-crimson-glow'
               : isListening
@@ -119,21 +119,21 @@ export default function LivingShieldOrb({
           }`}
         >
           {isThreat ? (
-            <ShieldAlert className="w-11 h-11 text-rose-300 animate-pulse" />
+            <ShieldAlert className="w-8 h-8 sm:w-10 sm:h-10 md:w-11 md:h-11 text-rose-300 animate-pulse" />
           ) : isListening ? (
-            <ShieldCheck className="w-11 h-11 text-champagne-pale" />
+            <ShieldCheck className="w-8 h-8 sm:w-10 sm:h-10 md:w-11 md:h-11 text-champagne-pale" />
           ) : (
-            <Shield className="w-11 h-11 text-champagne-light" />
+            <Shield className="w-8 h-8 sm:w-10 sm:h-10 md:w-11 md:h-11 text-champagne-light" />
           )}
-          <span className="mt-1.5 text-[10px] font-mono uppercase tracking-[0.2em] text-champagne-pale/90">
-            {isThreat ? 'Threat Alert' : isListening ? 'Listening Live' : 'Shield Armed'}
+          <span className="mt-1 text-[9px] sm:text-[10px] font-mono uppercase tracking-[0.16em] text-champagne-pale/90 text-center px-1">
+            {isThreat ? 'Threat Alert' : isListening ? 'Listening' : 'Shield Armed'}
           </span>
         </div>
       </div>
 
       {statusTitle && (
         <p
-          className={`mt-1 font-serif text-lg sm:text-xl font-semibold tracking-tight text-center ${
+          className={`mt-1.5 font-serif text-base sm:text-xl font-semibold tracking-tight text-center px-2 ${
             isThreat ? 'text-rose-300' : 'text-champagne-pale'
           }`}
         >

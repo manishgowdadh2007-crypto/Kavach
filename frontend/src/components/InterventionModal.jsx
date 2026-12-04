@@ -29,19 +29,19 @@ export default function InterventionModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-obsidian/92 backdrop-blur-2xl overflow-y-auto no-print"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-4 sm:p-8 bg-obsidian/92 backdrop-blur-2xl overflow-y-auto no-print"
       role="dialog"
       aria-modal="true"
       aria-labelledby="intervention-title"
     >
-      <div className="relative w-full max-w-2xl rounded-3xl bg-gradient-to-b from-espresso via-[#100D0E] to-obsidian border-2 intervention-pulse-border p-6 sm:p-8 text-center my-4">
+      <div className="relative w-full max-w-2xl rounded-3xl bg-gradient-to-b from-espresso via-[#100D0E] to-obsidian border-2 intervention-pulse-border p-5 sm:p-8 text-center my-auto">
         <button
           type="button"
           onClick={onDismiss}
           aria-label="Dismiss Warning"
-          className="absolute top-4 right-4 p-2 rounded-xl border border-champagne/20 bg-obsidian/70 text-[#A8A092] hover:text-[#F5F2EB] transition-colors"
+          className="absolute top-3 right-3 min-h-[48px] min-w-[48px] flex items-center justify-center rounded-xl border border-champagne/20 bg-obsidian/70 text-[#A8A092] hover:text-[#F5F2EB] transition-colors"
         >
-          <X className="w-4 h-4" />
+          <X className="w-5 h-5" />
         </button>
 
         <div className="mx-auto mb-4 relative w-20 h-20 flex items-center justify-center">
@@ -121,7 +121,7 @@ export default function InterventionModal({
               href={waMeUrl}
               target="_blank"
               rel="noreferrer"
-              className="px-5 py-2.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+              className="min-h-[48px] px-5 py-2.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
             >
               <MessageCircle className="w-4 h-4" />
               Send Call History to Family WhatsApp
@@ -133,7 +133,7 @@ export default function InterventionModal({
           <button
             type="button"
             onClick={onEndCall}
-            className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-crimson to-rose-700 hover:from-rose-600 hover:to-crimson text-white font-semibold text-base shadow-crimson-glow inline-flex items-center justify-center gap-2.5 transition-all"
+            className="min-h-[48px] w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-crimson to-rose-700 hover:from-rose-600 hover:to-crimson text-white font-semibold text-base shadow-crimson-glow inline-flex items-center justify-center gap-2.5 transition-all"
           >
             <PhoneOff className="w-5 h-5" />
             End Call
@@ -142,7 +142,7 @@ export default function InterventionModal({
           <button
             type="button"
             onClick={onSaveReport}
-            className="w-full py-3.5 px-5 rounded-2xl gold-button text-base inline-flex items-center justify-center gap-2.5"
+            className="min-h-[48px] w-full py-3.5 px-5 rounded-2xl gold-button text-base inline-flex items-center justify-center gap-2.5"
           >
             <FileWarning className="w-5 h-5" />
             Save 1930 Cybercrime Report
