@@ -143,7 +143,7 @@ export default function LivingShieldOrb({
             }`}
           >
             {isThreat
-              ? 'AI Voice / Threat Alert'
+              ? 'AI Voice / Scam Alert'
               : isListening
                 ? 'Shield Verified — Real Human'
                 : 'Shield Armed'}

@@ -55,6 +55,7 @@ function loadSavedFamilyConfig() {
   }
   return {
     familyName: '',
+    guardianEmail: '',
     familyWhatsapp: '',
     safeWordPrompt: 'Ask caller: What is our family secret code word?',
   };
@@ -200,21 +201,39 @@ export default function App() {
     [voiceMuted],
   );
 
-  // Feature A & E: Zero-Click Automatic Background Delivery of Talking Records & WAV Evidence
+  // Feature A & E: Zero-Click Automatic Background Delivery of Talking Records & Email/WAV Evidence
   const logAndNotifyFamily = useCallback(async (isAutoFlag) => {
+    if (isAutoFlag) {
+      if (autoLoggedRef.current) return;
+      autoLoggedRef.current = true;
+    }
+
     const durationSec = callStartTimeRef.current
       ? Math.max(1, Math.round((Date.now() - callStartTimeRef.current) / 1000))
       : 0;
     const v = latestVerdictRef.current;
     const cfg = familyConfigRef.current;
-    const eventTimestamp = new Date().toLocaleString('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      dateStyle: 'medium',
-      timeStyle: 'medium',
-    }) + ' IST';
+    const eventTimestamp =
+      new Date().toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        dateStyle: 'medium',
+        timeStyle: 'medium',
+      }) + ' IST';
+    const fullTranscript = transcriptBufferRef.current.trim();
+    const scamTypeSummary =
+      v.flaggedPhrases && v.flaggedPhrases.length > 0
+        ? v.flaggedPhrases.join(', ')
+        : v.voiceType === 'AI_GENERATED'
+          ? 'AI Cloned Voice / Impersonation'
+          : v.callAuthenticity === 'FAKE_SCAM_CALL'
+            ? 'Suspected Scam Call'
+            : 'Genuine Call';
 
     let wavB64 = '';
-    if (lastWavBlobRef.current && (isAutoFlag || v.voiceType === 'AI_GENERATED' || v.callAuthenticity === 'FAKE_SCAM_CALL')) {
+    if (
+      lastWavBlobRef.current &&
+      (isAutoFlag || v.voiceType === 'AI_GENERATED' || v.callAuthenticity === 'FAKE_SCAM_CALL')
+    ) {
       try {
         wavB64 = await blobToBase64(lastWavBlobRef.current);
       } catch {
@@ -224,6 +243,8 @@ export default function App() {
 
     try {
       const res = await notifyFamilyOnBackend({
+        call_id: sessionIdRef.current,
+        guardian_email: cfg.guardianEmail || '',
         family_name: cfg.familyName || 'Trusted Family',
         family_whatsapp: cfg.familyWhatsapp || '',
         duration_seconds: durationSec,
@@ -232,21 +253,23 @@ export default function App() {
         video_verdict: v.videoVerdict,
         ai_confidence: v.aiVoiceConfidence,
         fake_call_confidence: v.fakeCallConfidence,
-        transcript_summary: transcriptBufferRef.current.trim(),
+        scam_type: scamTypeSummary,
+        transcript: fullTranscript,
+        transcript_summary: fullTranscript,
         flagged_phrases: v.flaggedPhrases,
         audio_wav_b64: wavB64,
         timestamp: eventTimestamp,
-        audio_evidence_link: getCallAudioDownloadUrl('latest'),
+        audio_evidence_link: getCallAudioDownloadUrl(sessionIdRef.current),
         is_auto_flag: isAutoFlag,
       });
 
       if (res?.wa_me_url) setWaMeUrl(res.wa_me_url);
       if (res?.call_id) setDispatchedCallId(res.call_id);
       setTwilioSent(Boolean(res?.whatsapp_sent_via_twilio));
-      setAutoDispatched(Boolean(res?.auto_dispatched ?? true));
+      setAutoDispatched(Boolean(res?.status === 'auto_dispatched' || res?.auto_dispatched));
       autoLoggedRef.current = true;
     } catch {
-      // Backend unreachable
+      if (isAutoFlag) autoLoggedRef.current = false;
     }
   }, []);
 
@@ -817,7 +840,7 @@ export default function App() {
         backendEngine={backendEngine}
         onOpenReports={() => setShowReportModal(true)}
         onOpenFamilyShield={() => setShowFamilyDrawer(true)}
-        familyConfigured={Boolean(familyConfig.familyWhatsapp)}
+        familyConfigured={Boolean(familyConfig.guardianEmail || familyConfig.familyWhatsapp)}
       />
 
       {/* Sleek Single-Screen Interface */}
@@ -1027,7 +1050,8 @@ export default function App() {
             <div className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border border-emerald-500/45 bg-emerald-500/15 text-emerald-200 text-xs font-medium">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               <span>
-                Auto-Dispatched to Family Guardian (Zero-Click)
+                Auto-Dispatched to Family Guardian
+                {familyConfig.guardianEmail ? ` (${familyConfig.guardianEmail})` : ''}
                 {dispatchedCallId ? ` • ${dispatchedCallId}` : ''}
               </span>
             </div>

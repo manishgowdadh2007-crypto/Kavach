@@ -10,6 +10,7 @@ import {
   FileAudio,
   MessageCircle,
   RefreshCw,
+  Mail,
 } from 'lucide-react';
 import {
   fetchCallHistory,
@@ -25,6 +26,7 @@ export default function FamilyShieldDrawer({
   twilioConfigured,
 }) {
   const [familyName, setFamilyName] = useState(familyConfig.familyName || '');
+  const [guardianEmail, setGuardianEmail] = useState(familyConfig.guardianEmail || '');
   const [familyWhatsapp, setFamilyWhatsapp] = useState(familyConfig.familyWhatsapp || '');
   const [safeWordPrompt, setSafeWordPrompt] = useState(
     familyConfig.safeWordPrompt || 'Ask caller: What is our family secret code word?',
@@ -36,6 +38,7 @@ export default function FamilyShieldDrawer({
 
   useEffect(() => {
     setFamilyName(familyConfig.familyName || '');
+    setGuardianEmail(familyConfig.guardianEmail || '');
     setFamilyWhatsapp(familyConfig.familyWhatsapp || '');
     setSafeWordPrompt(
       familyConfig.safeWordPrompt || 'Ask caller: What is our family secret code word?',
@@ -66,6 +69,7 @@ export default function FamilyShieldDrawer({
     e.preventDefault();
     onSaveConfig({
       familyName: familyName.trim() || 'Trusted Family',
+      guardianEmail: guardianEmail.trim(),
       familyWhatsapp: familyWhatsapp.trim(),
       safeWordPrompt:
         safeWordPrompt.trim() || 'Ask caller: What is our family secret code word?',
@@ -121,8 +125,25 @@ export default function FamilyShieldDrawer({
             </div>
 
             <div>
+              <label className="flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-champagne-light mb-1">
+                <Mail className="w-3.5 h-3.5" />
+                Guardian Email Address (Zero-Click Alerts)
+              </label>
+              <input
+                type="email"
+                value={guardianEmail}
+                onChange={(e) => setGuardianEmail(e.target.value)}
+                placeholder="e.g. priya.family@gmail.com"
+                className="w-full rounded-xl bg-obsidian/90 border border-champagne/25 px-3.5 py-2.5 text-sm text-[#F5F2EB] placeholder:text-[#736B5E] focus:outline-none focus:border-champagne"
+              />
+              <p className="mt-1 text-[11px] text-[#9E9587]">
+                Automatically receives full talking transcript, 1930 Case ID &amp; WAV link on red threat alerts.
+              </p>
+            </div>
+
+            <div>
               <label className="block text-xs font-mono uppercase tracking-wider text-champagne-light mb-1">
-                Family WhatsApp Number
+                Family WhatsApp Number (Optional)
               </label>
               <input
                 type="text"

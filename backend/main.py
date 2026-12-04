@@ -1,4 +1,5 @@
 import base64
+import html
 import io
 import json
 import os
@@ -14,7 +15,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import requests
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -239,6 +240,8 @@ class PacketRequest(BaseModel):
 
 
 class NotifyFamilyRequest(BaseModel):
+    call_id: str = ""
+    guardian_email: str = ""
     family_name: str = "Trusted Family"
     family_whatsapp: str = ""
     duration_seconds: int = 0
@@ -247,6 +250,8 @@ class NotifyFamilyRequest(BaseModel):
     video_verdict: str = "NO_VIDEO"
     ai_confidence: int = 0
     fake_call_confidence: int = 0
+    scam_type: str = ""
+    transcript: str = ""
     transcript_summary: str = ""
     flagged_phrases: List[str] = Field(default_factory=list)
     audio_wav_b64: str = ""
@@ -606,27 +611,79 @@ async def stream_call_check(
 
 
 @app.post("/api/notify-family")
-def notify_family(payload: NotifyFamilyRequest, db: Session = Depends(get_db)):
-    call_id = f"CALL-2026-{random.randint(1000, 9999)}"
-    while db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == call_id).first():
+def notify_family(payload: NotifyFamilyRequest, request: Request, db: Session = Depends(get_db)):
+    requested_call_id = re.sub(r"[^A-Za-z0-9_-]", "", (payload.call_id or "").strip())[:32]
+    if requested_call_id and not db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == requested_call_id).first():
+        call_id = requested_call_id
+    else:
         call_id = f"CALL-2026-{random.randint(1000, 9999)}"
+        while db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == call_id).first():
+            call_id = f"CALL-2026-{random.randint(1000, 9999)}"
+
+    case_id = f"KAV-2026-{random.randint(1000, 9999)}"
+    while db.query(IncidentRecord).filter(IncidentRecord.case_id == case_id).first():
+        case_id = f"KAV-2026-{random.randint(1000, 9999)}"
 
     now_ist = datetime.now(IST)
     timestamp_str = payload.timestamp.strip() or now_ist.strftime("%d %b %Y, %I:%M:%S %p IST")
-    flags_text = ", ".join(payload.flagged_phrases) if payload.flagged_phrases else "None"
+    full_transcript = (payload.transcript or payload.transcript_summary or "").strip()
+    scam_classification = (
+        payload.scam_type.strip()
+        or (", ".join(payload.flagged_phrases) if payload.flagged_phrases else "")
+        or ("AI Cloned Voice / Impersonation" if payload.voice_verdict == "AI_GENERATED" else payload.call_authenticity)
+    )
+    flags_text = ", ".join(payload.flagged_phrases) if payload.flagged_phrases else scam_classification
+
+    base_url = str(request.base_url).rstrip("/")
     evidence_audio_path = f"/api/call-history/{call_id}/audio.wav"
     evidence_report_path = f"/api/call-history/{call_id}/report.txt"
+    full_audio_url = f"{base_url}{evidence_audio_path}"
+    full_report_url = f"{base_url}{evidence_report_path}"
+
+    guardian_email = (payload.guardian_email or "").strip()
+    subject = f"URGENT KavachAI Alert [{case_id}]: {scam_classification} ({payload.ai_confidence}% AI Confidence)"
 
     alert_msg = (
-        f"KavachAI Shield Alert ({call_id})\n"
-        f"Time: {timestamp_str} | Duration: {payload.duration_seconds}s\n"
-        f"Voice Verdict: {payload.voice_verdict} ({payload.ai_confidence}% AI)\n"
-        f"Call Authenticity: {payload.call_authenticity} ({payload.fake_call_confidence}% Scam)\n"
-        f"Video Check: {payload.video_verdict}\n"
-        f"Flags: {flags_text}\n"
-        f"Audio Evidence: {payload.audio_evidence_link or evidence_audio_path}\n"
-        f"Talking Record: {(payload.transcript_summary or 'No speech transcript captured.')[:350]}"
+        f"KAVACH-AI LIVE CALL SECURITY ALERT\n"
+        f"1930 Case ID: {case_id} | Call ID: {call_id}\n"
+        f"Timestamp: {timestamp_str} | Duration: {payload.duration_seconds}s\n"
+        f"AI Voice Confidence: {payload.ai_confidence}% ({payload.voice_verdict})\n"
+        f"Scam Classification: {scam_classification} ({payload.fake_call_confidence}% Scam Risk)\n"
+        f"WAV Evidence Download: {full_audio_url}\n"
+        f"1930 Evidence Report: {full_report_url}\n\n"
+        f"Talking Transcript:\n{full_transcript or 'No speech transcript captured.'}"
     )
+
+    escaped_transcript = html.escape(full_transcript or "No speech transcript captured.")
+    escaped_scam = html.escape(scam_classification)
+    escaped_family = html.escape(payload.family_name or "Family Guardian")
+
+    html_body = f"""
+    <div style="font-family: 'Segoe UI', Arial, sans-serif; background:#070709; color:#F5F2EB; padding:24px; border-radius:16px; border:1px solid #D4AF37; max-width:640px; margin:0 auto;">
+      <div style="border-bottom:1px solid rgba(212,175,55,0.3); padding-bottom:14px; margin-bottom:18px;">
+        <div style="font-size:12px; letter-spacing:2px; text-transform:uppercase; color:#E5C158;">KavachAI • Digital Shield (kavach-ai.in)</div>
+        <h2 style="margin:6px 0 0; color:#FB7185; font-size:22px;">Urgent Live Call Scam &amp; AI Voice Alert</h2>
+      </div>
+      <p style="font-size:14px; color:#EDE8DF; margin:0 0 16px;">
+        Dear {escaped_family}, KavachAI detected a high-risk call and auto-captured the forensic evidence below. Please contact your family member immediately to verify they are safe.
+      </p>
+      <table style="width:100%; border-collapse:collapse; margin-bottom:16px; font-size:13px;">
+        <tr><td style="padding:8px; border:1px solid rgba(212,175,55,0.25); color:#A8A092;">1930 Case ID</td><td style="padding:8px; border:1px solid rgba(212,175,55,0.25); font-weight:bold; color:#F3E5AB;">{html.escape(case_id)}</td></tr>
+        <tr><td style="padding:8px; border:1px solid rgba(212,175,55,0.25); color:#A8A092;">Timestamp</td><td style="padding:8px; border:1px solid rgba(212,175,55,0.25);">{html.escape(timestamp_str)}</td></tr>
+        <tr><td style="padding:8px; border:1px solid rgba(212,175,55,0.25); color:#A8A092;">AI Voice Confidence</td><td style="padding:8px; border:1px solid rgba(212,175,55,0.25); font-weight:bold; color:#FB7185;">{payload.ai_confidence}% ({html.escape(payload.voice_verdict)})</td></tr>
+        <tr><td style="padding:8px; border:1px solid rgba(212,175,55,0.25); color:#A8A092;">Scam Classification</td><td style="padding:8px; border:1px solid rgba(212,175,55,0.25); font-weight:bold; color:#FB7185;">{escaped_scam} ({payload.fake_call_confidence}% Scam Risk)</td></tr>
+      </table>
+      <div style="background:#141312; border:1px solid rgba(212,175,55,0.25); border-radius:10px; padding:14px; margin-bottom:16px;">
+        <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#D4AF37; margin-bottom:6px;">Captured Talking Transcript</div>
+        <div style="font-size:13px; line-height:1.5; color:#EDE8DF; white-space:pre-wrap;">{escaped_transcript}</div>
+      </div>
+      <div style="margin-bottom:16px;">
+        <a href="{html.escape(full_audio_url)}" style="display:inline-block; background:#D4AF37; color:#070709; font-weight:bold; text-decoration:none; padding:10px 16px; border-radius:8px; font-size:13px; margin-right:8px;">Download .WAV Audio Evidence</a>
+        <a href="{html.escape(full_report_url)}" style="display:inline-block; background:#141312; color:#F3E5AB; border:1px solid #D4AF37; font-weight:bold; text-decoration:none; padding:10px 16px; border-radius:8px; font-size:13px;">Download 1930 Dossier</a>
+      </div>
+      <p style="font-size:12px; color:#A8A092; margin:0;">Dial <strong>1930</strong> (India National Cybercrime Helpline) or visit <strong>cybercrime.gov.in</strong> with Case ID <strong>{html.escape(case_id)}</strong> if any financial transfer occurred.</p>
+    </div>
+    """.strip()
 
     clean_digits = re.sub(r"[^\d]", "", payload.family_whatsapp or "")
     wa_me_url = (
@@ -635,11 +692,32 @@ def notify_family(payload: NotifyFamilyRequest, db: Session = Depends(get_db)):
         else f"https://wa.me/?text={urllib.parse.quote(alert_msg)}"
     )
 
-    # Zero-click server-side delivery channels: Twilio -> CallMeBot -> Custom Webhook -> SQLite Vault
+    # Zero-click server-side delivery channels: Gmail Apps Script Webhook -> Twilio -> CallMeBot -> Custom Webhook -> SQLite Vault
+    sent_via_gmail_webhook = False
     sent_via_twilio = False
     sent_via_callmebot = False
     sent_via_webhook = False
     delivery_channel = "sqlite-vault"
+
+    gmail_webhook_url = os.getenv("GMAIL_WEBHOOK_URL", "").strip()
+    if gmail_webhook_url and guardian_email:
+        try:
+            resp = requests.post(
+                gmail_webhook_url,
+                json={
+                    "to": guardian_email,
+                    "subject": subject,
+                    "text": alert_msg,
+                    "html": html_body,
+                },
+                allow_redirects=True,
+                timeout=12,
+            )
+            if resp.status_code in (200, 201, 202, 204):
+                sent_via_gmail_webhook = True
+                delivery_channel = "gmail-webhook"
+        except Exception:
+            sent_via_gmail_webhook = False
 
     twilio_sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
     twilio_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
@@ -656,11 +734,11 @@ def notify_family(payload: NotifyFamilyRequest, db: Session = Depends(get_db)):
             )
             if resp.status_code in (200, 201):
                 sent_via_twilio = True
-                delivery_channel = "twilio"
+                if delivery_channel == "sqlite-vault":
+                    delivery_channel = "twilio"
         except Exception:
             sent_via_twilio = False
 
-    # CallMeBot zero-click WhatsApp API fallback if configured in .env
     callmebot_key = os.getenv("CALLMEBOT_API_KEY", "").strip()
     if not sent_via_twilio and callmebot_key and clean_digits:
         try:
@@ -671,29 +749,32 @@ def notify_family(payload: NotifyFamilyRequest, db: Session = Depends(get_db)):
             resp = requests.get(cb_url, timeout=6)
             if resp.status_code == 200:
                 sent_via_callmebot = True
-                delivery_channel = "callmebot"
+                if delivery_channel == "sqlite-vault":
+                    delivery_channel = "callmebot"
         except Exception:
             sent_via_callmebot = False
 
-    # Custom zero-click webhook dispatch if configured in .env
     webhook_url = os.getenv("FAMILY_ALERT_WEBHOOK_URL", "").strip()
     if webhook_url:
         try:
             resp = requests.post(
                 webhook_url,
                 json={
+                    "case_id": case_id,
                     "call_id": call_id,
                     "timestamp": timestamp_str,
+                    "guardian_email": guardian_email,
                     "family_name": payload.family_name,
                     "family_whatsapp": payload.family_whatsapp,
                     "voice_verdict": payload.voice_verdict,
                     "call_authenticity": payload.call_authenticity,
                     "ai_confidence": payload.ai_confidence,
                     "fake_call_confidence": payload.fake_call_confidence,
-                    "transcript_summary": payload.transcript_summary,
+                    "scam_type": scam_classification,
+                    "transcript": full_transcript,
                     "flagged_phrases": payload.flagged_phrases,
-                    "evidence_audio_path": evidence_audio_path,
-                    "evidence_report_path": evidence_report_path,
+                    "evidence_audio_url": full_audio_url,
+                    "evidence_report_url": full_report_url,
                     "alert_message": alert_msg,
                 },
                 timeout=6,
@@ -705,47 +786,43 @@ def notify_family(payload: NotifyFamilyRequest, db: Session = Depends(get_db)):
         except Exception:
             sent_via_webhook = False
 
-    # Also auto-create a 1930 IncidentRecord dossier in SQLite for flagged calls
-    if payload.is_auto_flag or payload.voice_verdict == "AI_GENERATED" or payload.call_authenticity == "FAKE_SCAM_CALL":
-        case_id = f"KAV-2026-{random.randint(1000, 9999)}"
-        while db.query(IncidentRecord).filter(IncidentRecord.case_id == case_id).first():
-            case_id = f"KAV-2026-{random.randint(1000, 9999)}"
-        dossier = (
-            f"AUTO-CAPTURED 1930 EVIDENCE DOSSIER ({case_id} / {call_id})\n"
-            f"Timestamp: {timestamp_str}\n"
-            f"Voice Verdict: {payload.voice_verdict} ({payload.ai_confidence}% AI)\n"
-            f"Call Authenticity: {payload.call_authenticity} ({payload.fake_call_confidence}% Scam)\n"
-            f"Flags: {flags_text}\n"
-            f"Talking Record:\n{payload.transcript_summary or 'No transcript captured.'}"
+    # Save 1930 IncidentRecord in kavach_incidents.db
+    dossier = (
+        f"AUTO-CAPTURED 1930 EVIDENCE DOSSIER ({case_id} / {call_id})\n"
+        f"Timestamp: {timestamp_str}\n"
+        f"Guardian Recipient: {guardian_email or payload.family_whatsapp or 'Local Vault'}\n"
+        f"Voice Verdict: {payload.voice_verdict} ({payload.ai_confidence}% AI)\n"
+        f"Scam Classification: {scam_classification} ({payload.fake_call_confidence}% Scam)\n"
+        f"Talking Record:\n{full_transcript or 'No transcript captured.'}"
+    )
+    db.add(
+        IncidentRecord(
+            case_id=case_id,
+            caller_number=guardian_email or payload.family_whatsapp or "Live Call Vector",
+            scammer_upi=scam_classification[:150],
+            transcript=full_transcript,
+            overall_risk=max(payload.ai_confidence, payload.fake_call_confidence),
+            voice_clone_score=payload.ai_confidence,
+            flagged_phrases_json=json.dumps(payload.flagged_phrases),
+            portal_summary=dossier,
+            created_at=now_ist,
         )
-        db.add(
-            IncidentRecord(
-                case_id=case_id,
-                caller_number=payload.family_whatsapp or "Live Call Vector",
-                scammer_upi="Auto-Captured Live Call",
-                transcript=payload.transcript_summary or "",
-                overall_risk=max(payload.ai_confidence, payload.fake_call_confidence),
-                voice_clone_score=payload.ai_confidence,
-                flagged_phrases_json=json.dumps(payload.flagged_phrases),
-                portal_summary=dossier,
-                created_at=now_ist,
-            )
-        )
+    )
 
     record = CallHistoryRecord(
         call_id=call_id,
         family_name=payload.family_name or "Trusted Family",
-        family_whatsapp=payload.family_whatsapp or "",
+        family_whatsapp=guardian_email or payload.family_whatsapp or "",
         duration_seconds=max(0, int(payload.duration_seconds)),
         voice_verdict=payload.voice_verdict,
         call_authenticity=payload.call_authenticity,
         video_verdict=payload.video_verdict,
         ai_confidence=max(0, min(100, int(payload.ai_confidence))),
         fake_call_confidence=max(0, min(100, int(payload.fake_call_confidence))),
-        transcript_summary=payload.transcript_summary or "",
+        transcript_summary=full_transcript,
         flagged_phrases_json=json.dumps(payload.flagged_phrases),
         audio_wav_b64=payload.audio_wav_b64 or "",
-        family_notified=bool(sent_via_twilio or sent_via_callmebot or sent_via_webhook),
+        family_notified=bool(sent_via_gmail_webhook or sent_via_twilio or sent_via_callmebot or sent_via_webhook),
         wa_me_url=wa_me_url,
         created_at=now_ist,
     )
@@ -754,17 +831,22 @@ def notify_family(payload: NotifyFamilyRequest, db: Session = Depends(get_db)):
     db.refresh(record)
 
     return {
+        "status": "auto_dispatched",
+        "recipient": guardian_email or payload.family_whatsapp or "sqlite-vault",
+        "case_id": case_id,
         "call_id": record.call_id,
         "timestamp": timestamp_str,
         "auto_dispatched": True,
         "delivery_channel": delivery_channel,
+        "email_sent_via_gmail_webhook": sent_via_gmail_webhook,
         "whatsapp_sent_via_twilio": sent_via_twilio,
         "whatsapp_sent_via_callmebot": sent_via_callmebot,
         "webhook_dispatched": sent_via_webhook,
-        "evidence_audio_url": evidence_audio_path,
-        "evidence_report_url": evidence_report_path,
+        "evidence_audio_url": full_audio_url,
+        "evidence_report_url": full_report_url,
         "wa_me_url": wa_me_url,
         "alert_message": alert_msg,
+        "html_preview": html_body,
         "has_audio": bool(record.audio_wav_b64),
     }
 
