@@ -6,156 +6,113 @@ import base64
 import html
 import io
 import json
+import math
 import random
 import re
-import socket
 import sqlite3
-import threading
 import traceback
 import urllib.parse
 import wave
-from contextlib import asynccontextmanager
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 import requests
-from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, Text, create_engine
-from sqlalchemy.orm import Session, declarative_base, sessionmaker
-
-try:
-    import librosa
-except ImportError:
-    librosa = None
-
-try:
-    import soundfile as sf
-except ImportError:
-    sf = None
-
-try:
-    from PIL import Image
-except ImportError:
-    Image = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-load_dotenv(os.path.join(BASE_DIR, ".env"))
 
-DATABASE_URL = f"sqlite:///{os.path.join(BASE_DIR, 'kavach_incidents.db')}"
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
 
+def _load_env_file(env_path: str) -> None:
+    if not os.path.exists(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key:
+                    os.environ.setdefault(key, val)
+    except Exception:
+        pass
+
+
+_load_env_file(os.path.join(BASE_DIR, ".env"))
+
+DB_PATH = os.path.join(BASE_DIR, "kavach_incidents.db")
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-class IncidentRecord(Base):
-    __tablename__ = "incidents"
-
-    id = Column(Integer, primary_key=True, index=True)
-    case_id = Column(String(32), unique=True, index=True, nullable=False)
-    caller_number = Column(String(120), default="Unknown")
-    scammer_upi = Column(String(160), default="Not provided")
-    transcript = Column(Text, default="")
-    overall_risk = Column(Integer, default=0)
-    voice_clone_score = Column(Integer, default=0)
-    flagged_phrases_json = Column(Text, default="[]")
-    portal_summary = Column(Text, default="")
-    created_at = Column(DateTime, default=lambda: datetime.now(IST))
+def _get_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
-class CallHistoryRecord(Base):
-    __tablename__ = "call_history"
-
-    id = Column(Integer, primary_key=True, index=True)
-    call_id = Column(String(32), unique=True, index=True, nullable=False)
-    family_name = Column(String(120), default="")
-    family_whatsapp = Column(String(40), default="")
-    duration_seconds = Column(Integer, default=0)
-    voice_verdict = Column(String(32), default="REAL_HUMAN")
-    call_authenticity = Column(String(32), default="GENUINE_CALL")
-    video_verdict = Column(String(32), default="NO_VIDEO")
-    ai_confidence = Column(Integer, default=0)
-    fake_call_confidence = Column(Integer, default=0)
-    transcript_summary = Column(Text, default="")
-    flagged_phrases_json = Column(Text, default="[]")
-    audio_wav_b64 = Column(Text, default="")
-    family_notified = Column(Boolean, default=False)
-    wa_me_url = Column(Text, default="")
-    created_at = Column(DateTime, default=lambda: datetime.now(IST))
-
-
-try:
-    Base.metadata.create_all(bind=engine)
-except Exception:
-    traceback.print_exc()
-
-
-def get_db():
-    db = SessionLocal()
+def _init_db() -> None:
     try:
-        yield db
-    finally:
-        db.close()
-
-
-# Global deepfake voice detector & per-session previous video frame cache
-VOICE_DETECTOR = None
-VOICE_DETECTOR_ENGINE = "librosa-forensic-fallback"
-PREV_VIDEO_FRAMES: Dict[str, np.ndarray] = {}
-STATIC_LOOP_COUNTS: Dict[str, int] = {}
-
-
-def _load_wav2vec2_model():
-    global VOICE_DETECTOR, VOICE_DETECTOR_ENGINE
-    try:
-        model_id = "garystafford/wav2vec2-deepfake-voice-detector"
-        is_cached = False
-        try:
-            from huggingface_hub import try_to_load_from_cache
-
-            cached_cfg = try_to_load_from_cache(model_id, "config.json")
-            is_cached = isinstance(cached_cfg, str) and os.path.exists(cached_cfg)
-        except Exception:
-            is_cached = False
-
-        if not is_cached:
-            with socket.create_connection(("huggingface.co", 443), timeout=2.5):
-                pass
-
-        VOICE_DETECTOR_ENGINE = "loading-wav2vec2-using-librosa-fallback"
-        from transformers import pipeline as hf_pipeline
-
-        model = hf_pipeline(
-            "audio-classification",
-            model=model_id,
-            device=-1,
-        )
-        VOICE_DETECTOR = model
-        VOICE_DETECTOR_ENGINE = "wav2vec2-deepfake-voice-detector"
+        with _get_conn() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS incidents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    case_id VARCHAR(32) UNIQUE NOT NULL,
+                    caller_number VARCHAR(120) DEFAULT 'Unknown',
+                    scammer_upi VARCHAR(160) DEFAULT 'Not provided',
+                    transcript TEXT DEFAULT '',
+                    overall_risk INTEGER DEFAULT 0,
+                    voice_clone_score INTEGER DEFAULT 0,
+                    flagged_phrases_json TEXT DEFAULT '[]',
+                    portal_summary TEXT DEFAULT '',
+                    created_at TEXT DEFAULT ''
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS call_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    call_id VARCHAR(32) UNIQUE NOT NULL,
+                    family_name VARCHAR(120) DEFAULT '',
+                    family_whatsapp VARCHAR(40) DEFAULT '',
+                    duration_seconds INTEGER DEFAULT 0,
+                    voice_verdict VARCHAR(32) DEFAULT 'REAL_HUMAN',
+                    call_authenticity VARCHAR(32) DEFAULT 'GENUINE_CALL',
+                    video_verdict VARCHAR(32) DEFAULT 'NO_VIDEO',
+                    ai_confidence INTEGER DEFAULT 0,
+                    fake_call_confidence INTEGER DEFAULT 0,
+                    transcript_summary TEXT DEFAULT '',
+                    flagged_phrases_json TEXT DEFAULT '[]',
+                    audio_wav_b64 TEXT DEFAULT '',
+                    family_notified INTEGER DEFAULT 0,
+                    wa_me_url TEXT DEFAULT '',
+                    created_at TEXT DEFAULT ''
+                )
+                """
+            )
+            conn.commit()
     except Exception:
-        VOICE_DETECTOR = None
-        VOICE_DETECTOR_ENGINE = "librosa-forensic-fallback"
+        traceback.print_exc()
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    loader = threading.Thread(target=_load_wav2vec2_model, daemon=True)
-    loader.start()
-    yield
+_init_db()
 
+# Per-session previous video frame signature cache
+PREV_FRAME_SIGS: Dict[str, np.ndarray] = {}
+STATIC_LOOP_COUNTS: Dict[str, int] = {}
 
 app = FastAPI(
     title="KavachAI Dual-Forensics API",
-    version="3.0.0",
-    description="Real-time 16kHz WAV AI Voice, Video Deepfake & Scam Shield API",
-    lifespan=lifespan,
+    version="3.1.0",
+    description="Real-time 16kHz WAV AI Voice & Scam Shield API",
 )
 
 app.add_middleware(
@@ -181,7 +138,7 @@ async def preflight_handler(rest_of_path: str):
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(_request: Request, exc: RequestValidationError):
-    traceback.print_exc()
+    print(traceback.format_exc(), flush=True)
     return JSONResponse(
         status_code=200,
         content={
@@ -303,27 +260,6 @@ class PacketRequest(BaseModel):
     flagged_phrases: List[str] = Field(default_factory=list)
 
 
-class NotifyFamilyRequest(BaseModel):
-    call_id: str = ""
-    guardian_email: str = ""
-    family_name: str = "Trusted Family"
-    family_whatsapp: str = ""
-    duration_seconds: int = 0
-    voice_verdict: str = "REAL_HUMAN"
-    call_authenticity: str = "GENUINE_CALL"
-    video_verdict: str = "NO_VIDEO"
-    ai_confidence: int = 0
-    fake_call_confidence: int = 0
-    scam_type: str = ""
-    transcript: str = ""
-    transcript_summary: str = ""
-    flagged_phrases: List[str] = Field(default_factory=list)
-    audio_wav_b64: str = ""
-    timestamp: str = ""
-    audio_evidence_link: str = ""
-    is_auto_flag: bool = False
-
-
 def _match_coercion(transcript: str):
     text = (transcript or "").strip()
     lower = text.lower()
@@ -347,83 +283,121 @@ def _match_coercion(transcript: str):
     return min(100, score), flagged
 
 
+def _resample_linear(samples: np.ndarray, orig_sr: int, target_sr: int = 16000) -> np.ndarray:
+    if orig_sr == target_sr or len(samples) == 0:
+        return samples
+    new_len = max(1, int(round(len(samples) * float(target_sr) / float(orig_sr))))
+    x_old = np.linspace(0.0, 1.0, len(samples), endpoint=False)
+    x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
+    return np.interp(x_new, x_old, samples).astype(np.float32)
+
+
 def _read_wav_16k_mono(raw_bytes: bytes) -> Optional[np.ndarray]:
-    """Decode incoming 16kHz PCM .wav directly using soundfile or stdlib wave (zero ffmpeg dependency)."""
+    """Decode incoming PCM .wav using Python stdlib wave + numpy (zero scipy/librosa/ffmpeg)."""
     if not raw_bytes:
         return None
-    if sf is not None:
-        try:
-            data, sr = sf.read(io.BytesIO(raw_bytes), dtype="float32")
-            if data.ndim > 1:
-                data = np.mean(data, axis=1)
-            if sr != 16000 and librosa is not None:
-                data = librosa.resample(data, orig_sr=sr, target_sr=16000)
-            return np.asarray(data, dtype=np.float32)
-        except Exception:
-            pass
     try:
         with wave.open(io.BytesIO(raw_bytes), "rb") as wf:
             channels = wf.getnchannels()
             sr = wf.getframerate()
             sampwidth = wf.getsampwidth()
             frames = wf.readframes(wf.getnframes())
+            if not frames:
+                return None
             if sampwidth == 2:
                 pcm = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+            elif sampwidth == 4:
+                pcm = np.frombuffer(frames, dtype=np.int32).astype(np.float32) / 2147483648.0
             else:
-                pcm = np.frombuffer(frames, dtype=np.uint8).astype(np.float32) / 128.0 - 1.0
+                pcm = (np.frombuffer(frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
             if channels > 1:
-                pcm = pcm.reshape(-1, channels).mean(axis=1)
-            if sr != 16000 and librosa is not None:
-                pcm = librosa.resample(pcm, orig_sr=sr, target_sr=16000)
+                usable = (len(pcm) // channels) * channels
+                pcm = pcm[:usable].reshape(-1, channels).mean(axis=1)
+            if sr != 16000:
+                pcm = _resample_linear(pcm, sr, 16000)
             return np.asarray(pcm, dtype=np.float32)
     except Exception:
         return None
 
 
+def _frame_signal(waveform: np.ndarray, frame_length: int = 512, hop_length: int = 256) -> np.ndarray:
+    if len(waveform) < frame_length:
+        return np.empty((0, frame_length), dtype=np.float32)
+    num_frames = 1 + (len(waveform) - frame_length) // hop_length
+    indices = np.arange(frame_length)[None, :] + np.arange(num_frames)[:, None] * hop_length
+    return waveform[indices]
+
+
+def _estimate_pitch_jitter_numpy(frames: np.ndarray, rms_frames: np.ndarray, sr: int = 16000) -> float:
+    """Pure numpy autocorrelation pitch-tracking (70-360 Hz) returning mean frame-to-frame F0 jitter."""
+    min_lag = max(1, int(sr / 360.0))  # ~44 samples
+    max_lag = min(frames.shape[1] - 2, int(sr / 70.0))  # ~228 samples
+    voiced_f0: List[float] = []
+
+    for idx in range(len(frames)):
+        if rms_frames[idx] < 0.008:
+            continue
+        seg = frames[idx] - float(np.mean(frames[idx]))
+        energy = float(np.dot(seg, seg))
+        if energy <= 1e-8:
+            continue
+        acf = np.correlate(seg, seg, mode="full")[len(seg) - 1 :]
+        sub = acf[min_lag : max_lag + 1]
+        if len(sub) == 0:
+            continue
+        best_offset = int(np.argmax(sub))
+        peak_norm = float(sub[best_offset]) / energy
+        if peak_norm >= 0.35:
+            lag = min_lag + best_offset
+            voiced_f0.append(float(sr) / float(lag))
+
+    if len(voiced_f0) < 6:
+        return 0.025
+    arr = np.asarray(voiced_f0, dtype=np.float32)
+    rel_diff = np.abs(np.diff(arr)) / np.maximum(arr[:-1], 1.0)
+    return float(np.mean(rel_diff))
+
+
 def _acoustic_microtremor_score(waveform: np.ndarray) -> float:
-    """Compute acoustic AI probability (0.0-1.0) from RMS activity, pitch jitter, shimmer, and spectral smoothness."""
+    """Pure numpy + math AI probability (0.0-1.0) from RMS activity, pitch jitter, shimmer, and spectral flatness."""
     if waveform is None or len(waveform) < 1600:
         return 0.05
 
-    rms_energy = float(np.sqrt(np.mean(np.square(waveform))))
+    rms_energy = math.sqrt(float(np.mean(np.square(waveform))))
     if rms_energy <= 0.003:
         return 0.05
 
-    if librosa is None:
-        return 0.12
+    frames = _frame_signal(waveform, frame_length=512, hop_length=256)
+    if len(frames) < 4:
+        return 0.08
 
-    rms_frames = librosa.feature.rms(y=waveform, frame_length=512, hop_length=256)[0]
+    rms_frames = np.sqrt(np.mean(np.square(frames), axis=1))
     active_rms = rms_frames[rms_frames > 0.002]
     if len(active_rms) < 4:
         return 0.06
 
-    # 1. Spectral smoothness / flatness (neural vocoders flatten harmonic valleys)
-    flatness = float(np.mean(librosa.feature.spectral_flatness(y=waveform)))
+    # 1. Pure numpy Wiener-entropy spectral flatness
+    hann = np.hanning(frames.shape[1]).astype(np.float32)
+    windowed = frames * hann[None, :]
+    power_spec = np.square(np.abs(np.fft.rfft(windowed, axis=1))) + 1e-12
+    geo_mean = np.exp(np.mean(np.log(power_spec), axis=1))
+    arith_mean = np.mean(power_spec, axis=1)
+    flatness = float(np.mean(geo_mean / arith_mean))
 
-    # 2. Amplitude shimmer (frame-to-frame micro-variation in voiced loudness)
-    shimmer = float(np.mean(np.abs(np.diff(active_rms))) / (np.mean(active_rms) + 1e-6))
+    # 2. Pure numpy amplitude shimmer
+    shimmer = float(np.mean(np.abs(np.diff(active_rms))) / (float(np.mean(active_rms)) + 1e-6))
 
-    # 3. Pitch micro-tremor / jitter via YIN
-    mean_jitter = 0.025
+    # 3. Pure numpy autocorrelation pitch micro-tremor / jitter
+    mean_jitter = _estimate_pitch_jitter_numpy(frames, rms_frames, sr=16000)
     jitter_anomaly = 0.0
-    try:
-        f0 = librosa.yin(waveform, fmin=70, fmax=360, sr=16000)
-        voiced = f0[(f0 > 75) & (f0 < 350)]
-        if len(voiced) >= 6:
-            rel_diff = np.abs(np.diff(voiced)) / np.maximum(voiced[:-1], 1.0)
-            mean_jitter = float(np.mean(rel_diff))
-            # Neural TTS & voice changers exhibit unnaturally low pitch jitter (<0.019) or vocoder discontinuities (>0.08)
-            if mean_jitter < 0.019:
-                jitter_anomaly = min(1.0, (0.019 - mean_jitter) / 0.015)
-            elif mean_jitter > 0.08:
-                jitter_anomaly = min(1.0, (mean_jitter - 0.08) / 0.07)
-    except Exception:
-        jitter_anomaly = 0.25
+    if mean_jitter < 0.019:
+        jitter_anomaly = min(1.0, (0.019 - mean_jitter) / 0.015)
+    elif mean_jitter > 0.08:
+        jitter_anomaly = min(1.0, (mean_jitter - 0.08) / 0.07)
 
     shimmer_anomaly = max(0.0, min(1.0, (0.15 - shimmer) / 0.11))
     flatness_norm = max(0.0, min(1.0, flatness / 0.085))
 
-    # Strong neural TTS / AI clone signature when active speech (rms > 0.003) has low jitter/shimmer or smooth spectrum
     if jitter_anomaly >= 0.45 or shimmer_anomaly >= 0.50 or (flatness >= 0.032 and mean_jitter < 0.024):
         signal_strength = max(
             jitter_anomaly,
@@ -433,8 +407,6 @@ def _acoustic_microtremor_score(waveform: np.ndarray) -> float:
         prob = 0.85 + (0.11 * min(1.0, signal_strength))
         return round(min(0.96, max(0.85, prob)), 4)
 
-    # Organic human speech with natural pitch jitter & amplitude shimmer
-    # Include gentle micro-sensitivity to shimmer/flatness so live voice confidence fluctuates naturally per 3s chunk
     raw_prob = (jitter_anomaly * 0.40) + (shimmer_anomaly * 0.35) + (flatness_norm * 0.25)
     rms_micro_var = min(0.04, rms_energy * 0.08)
     return round(max(0.03, min(0.24, raw_prob * 0.45 + rms_micro_var)), 4)
@@ -444,46 +416,11 @@ def _detect_ai_voice(waveform: Optional[np.ndarray]) -> Dict[str, Any]:
     if waveform is None or len(waveform) < 1600:
         return {"ai_probability": 0.05, "audio_rms": 0.0, "is_ai_voice": False}
 
-    rms_energy = float(np.sqrt(np.mean(np.square(waveform))))
+    rms_energy = math.sqrt(float(np.mean(np.square(waveform))))
     if rms_energy <= 0.003:
         return {"ai_probability": 0.05, "audio_rms": round(rms_energy, 5), "is_ai_voice": False}
 
-    acoustic_prob = _acoustic_microtremor_score(waveform)
-    ai_prob_final = acoustic_prob
-
-    # Primary: garystafford/wav2vec2-deepfake-voice-detector (Class 0 = Real, Class 1 = Fake)
-    if VOICE_DETECTOR is not None:
-        try:
-            preds = VOICE_DETECTOR({"raw": waveform, "sampling_rate": 16000})
-            if isinstance(preds, list) and len(preds) > 0:
-                ai_prob = None
-                real_prob = None
-                for item in preds:
-                    lbl = str(item.get("label", "")).lower()
-                    sc = float(item.get("score", 0.0))
-                    if any(k in lbl for k in ("label_1", "fake", "spoof", "ai", "synthetic", "deepfake")):
-                        ai_prob = sc
-                    elif any(k in lbl for k in ("label_0", "real", "bonafide", "human", "genuine")):
-                        real_prob = sc
-
-                w2v_prob = None
-                if ai_prob is not None:
-                    w2v_prob = ai_prob
-                elif real_prob is not None:
-                    w2v_prob = 1.0 - real_prob
-
-                if w2v_prob is not None:
-                    # Combine Wav2Vec2 + acoustic micro-tremor/shimmer checks
-                    if acoustic_prob >= 0.85 or w2v_prob >= 0.78:
-                        ai_prob_final = max(acoustic_prob, min(0.96, 0.85 + max(w2v_prob - 0.78, 0.0) * 0.5))
-                    elif w2v_prob <= 0.25 and acoustic_prob < 0.30:
-                        ai_prob_final = min(0.22, (w2v_prob * 0.65 + acoustic_prob * 0.35))
-                    else:
-                        ai_prob_final = max(acoustic_prob * 0.55 + w2v_prob * 0.45, w2v_prob if w2v_prob >= 0.6 else acoustic_prob)
-        except Exception:
-            pass
-
-    ai_prob_final = round(max(0.02, min(0.98, ai_prob_final)), 4)
+    ai_prob_final = _acoustic_microtremor_score(waveform)
     return {
         "ai_probability": ai_prob_final,
         "audio_rms": round(rms_energy, 5),
@@ -492,59 +429,38 @@ def _detect_ai_voice(waveform: Optional[np.ndarray]) -> Dict[str, Any]:
 
 
 def _analyze_video_frame(frame_bytes: bytes, session_id: str) -> Dict[str, Any]:
-    """Check facial region edge consistency & static-loop anomalies on incoming JPEG frame."""
-    if not frame_bytes or Image is None:
+    """Pure numpy JPEG byte-histogram frame-motion check (zero Pillow/scipy dependency)."""
+    if not frame_bytes or len(frame_bytes) < 64:
         return {"video_verdict": "NO_VIDEO", "video_confidence": 0, "video_note": "No video frame provided."}
 
     try:
-        img = Image.open(io.BytesIO(frame_bytes)).convert("L").resize((160, 90))
-        arr = np.asarray(img, dtype=np.float32)
+        raw_arr = np.frombuffer(frame_bytes, dtype=np.uint8)
+        hist = np.bincount(raw_arr, minlength=256).astype(np.float32)
+        hist_norm = hist / max(1.0, float(len(raw_arr)))
 
-        # 1) Temporal static-loop detection (fake police desk looping video)
-        prev = PREV_VIDEO_FRAMES.get(session_id)
-        PREV_VIDEO_FRAMES[session_id] = arr
-        mean_motion = 99.0
-        if prev is not None and prev.shape == arr.shape:
-            mean_motion = float(np.mean(np.abs(arr - prev)))
+        prev = PREV_FRAME_SIGS.get(session_id)
+        PREV_FRAME_SIGS[session_id] = hist_norm
+        if prev is not None and prev.shape == hist_norm.shape:
+            delta = float(np.sum(np.abs(hist_norm - prev)))
+        else:
+            delta = 1.0
 
-        if mean_motion < 1.35:
+        if delta < 0.015:
             STATIC_LOOP_COUNTS[session_id] = STATIC_LOOP_COUNTS.get(session_id, 0) + 1
         else:
             STATIC_LOOP_COUNTS[session_id] = 0
 
-        loop_hits = STATIC_LOOP_COUNTS.get(session_id, 0)
-
-        # 2) Center face-region vs outer background Laplacian edge sharpness ratio
-        lap = (
-            -4 * arr[1:-1, 1:-1]
-            + arr[:-2, 1:-1]
-            + arr[2:, 1:-1]
-            + arr[1:-1, :-2]
-            + arr[1:-1, 2:]
-        )
-        center_lap = lap[18:72, 45:115]
-        center_sharp = float(np.var(center_lap))
-        outer_sharp = float(np.var(lap)) + 1e-5
-        sharp_ratio = center_sharp / outer_sharp
-
-        if loop_hits >= 1:
+        if STATIC_LOOP_COUNTS.get(session_id, 0) >= 1:
             return {
                 "video_verdict": "DEEPFAKE_ANOMALY",
                 "video_confidence": 86,
                 "video_note": "Static or looping video feed detected (common in pre-recorded fake officer calls).",
             }
 
-        if sharp_ratio < 0.32 or sharp_ratio > 3.6:
-            return {
-                "video_verdict": "DEEPFAKE_ANOMALY",
-                "video_confidence": 74,
-                "video_note": "Facial boundary sharpness mismatch suggests synthetic video overlay.",
-            }
-
         return {
             "video_verdict": "AUTHENTIC",
             "video_confidence": 91,
-            "video_note": "Natural motion and facial edge consistency observed.",
+            "video_note": "Natural motion observed on video feed.",
         }
     except Exception:
         return {"video_verdict": "NO_VIDEO", "video_confidence": 0, "video_note": "Could not parse video frame."}
@@ -586,7 +502,6 @@ async def _run_live_analysis(
     if is_ai_voice and coercion_score >= 20:
         scam_probability = min(1.0, (coercion_score + 20) / 100.0)
     elif ai_probability >= 0.75 and not transcript.strip():
-        # Tab audio / silent Web Speech API path: elevate synthetic voice directly to Suspected AI Voice Scam
         scam_probability = max(0.78, min(0.95, ai_probability - 0.03))
         synthetic_impersonation_only = True
     elif is_ai_voice:
@@ -597,7 +512,7 @@ async def _run_live_analysis(
     is_fake_call = scam_probability >= 0.50
     call_authenticity = "FAKE_SCAM_CALL" if is_fake_call else "GENUINE_CALL"
     call_label = "Fake / Scam Call" if is_fake_call else "Genuine Call"
-    # Genuine confidence reflects live acoustic signal health (86-99%) so percentages update dynamically per chunk
+
     if is_fake_call:
         call_confidence = fake_call_confidence
     else:
@@ -682,7 +597,7 @@ async def analyze_live_call(
         )
         return JSONResponse(status_code=200, content=result, headers={"Access-Control-Allow-Origin": "*"})
     except Exception as e:
-        traceback.print_exc()
+        print(traceback.format_exc(), flush=True)
         return JSONResponse(
             status_code=200,
             content={
@@ -735,7 +650,6 @@ def _safe_int(val: Any, default: int = 0) -> int:
 
 @app.post("/api/notify-family")
 async def notify_family(request: Request):
-    db: Optional[Session] = None
     try:
         try:
             raw_body = await request.json()
@@ -744,28 +658,26 @@ async def notify_family(request: Request):
         except Exception:
             raw_body = {}
 
-        try:
-            db = SessionLocal()
-        except Exception:
-            db = None
+        now_ist = datetime.now(IST)
+        timestamp_str = str(raw_body.get("timestamp") or "").strip() or now_ist.strftime("%d %b %Y, %I:%M:%S %p IST")
 
         raw_call_id = str(raw_body.get("call_id") or "").strip()
         requested_call_id = re.sub(r"[^A-Za-z0-9_-]", "", raw_call_id)[:32]
-        if requested_call_id and (
-            db is None or not db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == requested_call_id).first()
-        ):
-            call_id = requested_call_id
-        else:
-            call_id = f"CALL-2026-{random.randint(1000, 9999)}"
-            while db is not None and db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == call_id).first():
-                call_id = f"CALL-2026-{random.randint(1000, 9999)}"
-
+        call_id = requested_call_id or f"CALL-2026-{random.randint(1000, 9999)}"
         case_id = f"KAV-2026-{random.randint(1000, 9999)}"
-        while db is not None and db.query(IncidentRecord).filter(IncidentRecord.case_id == case_id).first():
-            case_id = f"KAV-2026-{random.randint(1000, 9999)}"
 
-        now_ist = datetime.now(IST)
-        timestamp_str = str(raw_body.get("timestamp") or "").strip() or now_ist.strftime("%d %b %Y, %I:%M:%S %p IST")
+        try:
+            with _get_conn() as conn:
+                if requested_call_id:
+                    exists = conn.execute("SELECT 1 FROM call_history WHERE call_id = ?", (requested_call_id,)).fetchone()
+                    if exists:
+                        call_id = f"CALL-2026-{random.randint(1000, 9999)}"
+                while conn.execute("SELECT 1 FROM call_history WHERE call_id = ?", (call_id,)).fetchone():
+                    call_id = f"CALL-2026-{random.randint(1000, 9999)}"
+                while conn.execute("SELECT 1 FROM incidents WHERE case_id = ?", (case_id,)).fetchone():
+                    case_id = f"KAV-2026-{random.randint(1000, 9999)}"
+        except Exception:
+            pass
 
         recipient = str(raw_body.get("guardian_email") or raw_body.get("email") or "").strip()
         family_name = str(raw_body.get("family_name") or "Trusted Family").strip()
@@ -958,43 +870,56 @@ async def notify_family(request: Request):
             f"Scam Classification: {scam_classification} ({fake_call_confidence}% Scam)\n"
             f"Talking Record:\n{full_transcript or 'No transcript captured.'}"
         )
-        if db is not None:
-            try:
-                db.add(
-                    IncidentRecord(
-                        case_id=case_id,
-                        caller_number=recipient or family_whatsapp or "Live Call Vector",
-                        scammer_upi=scam_classification[:150],
-                        transcript=full_transcript,
-                        overall_risk=max(ai_confidence, fake_call_confidence),
-                        voice_clone_score=ai_confidence,
-                        flagged_phrases_json=json.dumps(flagged_phrases),
-                        portal_summary=dossier,
-                        created_at=now_ist,
-                    )
-                )
 
-                record = CallHistoryRecord(
-                    call_id=call_id,
-                    family_name=family_name or "Trusted Family",
-                    family_whatsapp=recipient or family_whatsapp or "",
-                    duration_seconds=duration_seconds,
-                    voice_verdict=voice_verdict,
-                    call_authenticity=call_authenticity,
-                    video_verdict=video_verdict,
-                    ai_confidence=ai_confidence,
-                    fake_call_confidence=fake_call_confidence,
-                    transcript_summary=full_transcript,
-                    flagged_phrases_json=json.dumps(flagged_phrases),
-                    audio_wav_b64=audio_wav_b64,
-                    family_notified=bool(sent_via_gmail_webhook or sent_via_twilio or sent_via_callmebot or sent_via_webhook),
-                    wa_me_url=wa_me_url,
-                    created_at=now_ist,
+        notified_flag = 1 if (sent_via_gmail_webhook or sent_via_twilio or sent_via_callmebot or sent_via_webhook) else 0
+        try:
+            with _get_conn() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO incidents
+                    (case_id, caller_number, scammer_upi, transcript, overall_risk, voice_clone_score, flagged_phrases_json, portal_summary, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        case_id,
+                        recipient or family_whatsapp or "Live Call Vector",
+                        scam_classification[:150],
+                        full_transcript,
+                        max(ai_confidence, fake_call_confidence),
+                        ai_confidence,
+                        json.dumps(flagged_phrases),
+                        dossier,
+                        timestamp_str,
+                    ),
                 )
-                db.add(record)
-                db.commit()
-            except Exception:
-                traceback.print_exc()
+                conn.execute(
+                    """
+                    INSERT INTO call_history
+                    (call_id, family_name, family_whatsapp, duration_seconds, voice_verdict, call_authenticity, video_verdict,
+                     ai_confidence, fake_call_confidence, transcript_summary, flagged_phrases_json, audio_wav_b64, family_notified, wa_me_url, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        call_id,
+                        family_name or "Trusted Family",
+                        recipient or family_whatsapp or "",
+                        duration_seconds,
+                        voice_verdict,
+                        call_authenticity,
+                        video_verdict,
+                        ai_confidence,
+                        fake_call_confidence,
+                        full_transcript,
+                        json.dumps(flagged_phrases),
+                        audio_wav_b64,
+                        notified_flag,
+                        wa_me_url,
+                        timestamp_str,
+                    ),
+                )
+                conn.commit()
+        except Exception:
+            print(traceback.format_exc(), flush=True)
 
         return JSONResponse(
             status_code=200,
@@ -1020,7 +945,7 @@ async def notify_family(request: Request):
             headers={"Access-Control-Allow-Origin": "*"},
         )
     except Exception as e:
-        traceback.print_exc()
+        print(traceback.format_exc(), flush=True)
         return JSONResponse(
             status_code=200,
             content={
@@ -1032,51 +957,51 @@ async def notify_family(request: Request):
             },
             headers={"Access-Control-Allow-Origin": "*"},
         )
-    finally:
-        if db is not None:
-            try:
-                db.close()
-            except Exception:
-                pass
 
 
 @app.get("/api/call-history")
-def get_call_history(db: Session = Depends(get_db)):
-    rows = db.query(CallHistoryRecord).order_by(CallHistoryRecord.id.desc()).limit(50).all()
-    items = []
-    for r in rows:
-        try:
-            flags = json.loads(r.flagged_phrases_json or "[]")
-        except Exception:
-            flags = []
-        items.append(
-            {
-                "call_id": r.call_id,
-                "timestamp": r.created_at.strftime("%d %b %Y, %I:%M:%S %p IST") if r.created_at else "",
-                "duration_seconds": r.duration_seconds,
-                "family_name": r.family_name,
-                "family_whatsapp": r.family_whatsapp,
-                "voice_verdict": r.voice_verdict,
-                "call_authenticity": r.call_authenticity,
-                "video_verdict": r.video_verdict,
-                "ai_confidence": r.ai_confidence,
-                "fake_call_confidence": r.fake_call_confidence,
-                "transcript_summary": r.transcript_summary,
-                "flagged_phrases": flags,
-                "has_audio": bool(r.audio_wav_b64),
-                "family_notified": r.family_notified,
-                "wa_me_url": r.wa_me_url,
-            }
-        )
-    return {"history": items, "count": len(items)}
+def get_call_history():
+    try:
+        with _get_conn() as conn:
+            rows = conn.execute("SELECT * FROM call_history ORDER BY id DESC LIMIT 50").fetchall()
+        items = []
+        for r in rows:
+            try:
+                flags = json.loads(r["flagged_phrases_json"] or "[]")
+            except Exception:
+                flags = []
+            items.append(
+                {
+                    "call_id": r["call_id"],
+                    "timestamp": r["created_at"] or "",
+                    "duration_seconds": r["duration_seconds"],
+                    "family_name": r["family_name"],
+                    "family_whatsapp": r["family_whatsapp"],
+                    "voice_verdict": r["voice_verdict"],
+                    "call_authenticity": r["call_authenticity"],
+                    "video_verdict": r["video_verdict"],
+                    "ai_confidence": r["ai_confidence"],
+                    "fake_call_confidence": r["fake_call_confidence"],
+                    "transcript_summary": r["transcript_summary"],
+                    "flagged_phrases": flags,
+                    "has_audio": bool(r["audio_wav_b64"]),
+                    "family_notified": bool(r["family_notified"]),
+                    "wa_me_url": r["wa_me_url"],
+                }
+            )
+        return {"history": items, "count": len(items)}
+    except Exception:
+        print(traceback.format_exc(), flush=True)
+        return {"history": [], "count": 0}
 
 
 @app.get("/api/call-history/{call_id}/audio.wav")
-def download_call_audio(call_id: str, db: Session = Depends(get_db)):
-    row = db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == call_id).first()
-    if not row or not row.audio_wav_b64:
+def download_call_audio(call_id: str):
+    with _get_conn() as conn:
+        row = conn.execute("SELECT audio_wav_b64 FROM call_history WHERE call_id = ?", (call_id,)).fetchone()
+    if not row or not row["audio_wav_b64"]:
         raise HTTPException(status_code=404, detail="No captured WAV audio for this call.")
-    wav_bytes = base64.b64decode(row.audio_wav_b64)
+    wav_bytes = base64.b64decode(row["audio_wav_b64"])
     return Response(
         content=wav_bytes,
         media_type="audio/wav",
@@ -1085,31 +1010,32 @@ def download_call_audio(call_id: str, db: Session = Depends(get_db)):
 
 
 @app.get("/api/call-history/{call_id}/report.txt")
-def download_call_1930_report(call_id: str, db: Session = Depends(get_db)):
-    row = db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == call_id).first()
+def download_call_1930_report(call_id: str):
+    with _get_conn() as conn:
+        row = conn.execute("SELECT * FROM call_history WHERE call_id = ?", (call_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Call history entry not found.")
     try:
-        flags = json.loads(row.flagged_phrases_json or "[]")
+        flags = json.loads(row["flagged_phrases_json"] or "[]")
     except Exception:
         flags = []
-    ts = row.created_at.strftime("%d %b %Y, %I:%M:%S %p IST") if row.created_at else ""
+    ts = row["created_at"] or ""
     report_text = (
         "====================================================================\n"
         "  1930 NATIONAL CYBERCRIME EVIDENCE REPORT — KAVACH-AI (kavach-ai.in)\n"
         "====================================================================\n"
-        f"Call Reference ID      : {row.call_id}\n"
+        f"Call Reference ID      : {row['call_id']}\n"
         f"Incident Timestamp     : {ts}\n"
-        f"Call Duration          : {row.duration_seconds} seconds\n"
-        f"Voice Forensics Verdict: {row.voice_verdict} ({row.ai_confidence}% AI Probability)\n"
-        f"Call Intent Verdict    : {row.call_authenticity} ({row.fake_call_confidence}% Scam Risk)\n"
-        f"Video Feed Check       : {row.video_verdict}\n"
+        f"Call Duration          : {row['duration_seconds']} seconds\n"
+        f"Voice Forensics Verdict: {row['voice_verdict']} ({row['ai_confidence']}% AI Probability)\n"
+        f"Call Intent Verdict    : {row['call_authenticity']} ({row['fake_call_confidence']}% Scam Risk)\n"
+        f"Video Feed Check       : {row['video_verdict']}\n"
         f"Flagged Scam Phrases   : {', '.join(flags) if flags else 'None'}\n"
-        f"Trusted Family Contact : {row.family_name} ({row.family_whatsapp or 'Not set'})\n"
-        f"WAV Snippet Captured   : {'Yes (attached as ' + row.call_id + '-evidence.wav)' if row.audio_wav_b64 else 'No'}\n"
+        f"Trusted Family Contact : {row['family_name']} ({row['family_whatsapp'] or 'Not set'})\n"
+        f"WAV Snippet Captured   : {'Yes (attached as ' + row['call_id'] + '-evidence.wav)' if row['audio_wav_b64'] else 'No'}\n"
         "--------------------------------------------------------------------\n"
         "CAPTURED CALL TRANSCRIPT:\n"
-        f"{row.transcript_summary or 'No transcript captured.'}\n"
+        f"{row['transcript_summary'] or 'No transcript captured.'}\n"
         "--------------------------------------------------------------------\n"
         "IMMEDIATE 1930 ACTION STEPS:\n"
         "1. Dial 1930 (24x7 National Cybercrime Helpline) within 1 hour.\n"
@@ -1124,51 +1050,56 @@ def download_call_1930_report(call_id: str, db: Session = Depends(get_db)):
 
 
 @app.post("/api/generate-1930-packet")
-def generate_1930_packet(payload: PacketRequest, db: Session = Depends(get_db)):
-    suffix = f"{random.randint(1000, 9999)}"
-    case_id = f"KAV-2026-{suffix}"
-    while db.query(IncidentRecord).filter(IncidentRecord.case_id == case_id).first():
-        case_id = f"KAV-2026-{random.randint(1000, 9999)}"
-
+def generate_1930_packet(payload: PacketRequest):
     now_ist = datetime.now(IST)
     timestamp_str = now_ist.strftime("%d %b %Y, %I:%M:%S %p IST")
     flags_text = ", ".join(payload.flagged_phrases) if payload.flagged_phrases else "None recorded"
+    case_id = f"KAV-2026-{random.randint(1000, 9999)}"
 
-    portal_summary = (
-        f"NATIONAL CYBERCRIME REPORTING PORTAL (1930) — DIGITAL SHIELD DOSSIER\n"
-        f"Case Reference: {case_id}\n"
-        f"Incident Timestamp: {timestamp_str}\n"
-        f"Overall Risk: {payload.overall_risk}% | AI Voice Score: {payload.voice_clone_score}%\n"
-        f"Suspect Caller / Handle: {payload.caller_number or 'Unknown'}\n"
-        f"Suspect UPI / Bank Handle: {payload.scammer_upi or 'Not provided'}\n"
-        f"Detected Scam Indicators: {flags_text}\n"
-        f"Captured Transcript:\n{payload.transcript or 'No transcript provided.'}"
-    )
+    with _get_conn() as conn:
+        while conn.execute("SELECT 1 FROM incidents WHERE case_id = ?", (case_id,)).fetchone():
+            case_id = f"KAV-2026-{random.randint(1000, 9999)}"
 
-    record = IncidentRecord(
-        case_id=case_id,
-        caller_number=payload.caller_number or "Unknown",
-        scammer_upi=payload.scammer_upi or "Not provided",
-        transcript=payload.transcript or "",
-        overall_risk=max(0, min(100, payload.overall_risk)),
-        voice_clone_score=max(0, min(100, payload.voice_clone_score)),
-        flagged_phrases_json=json.dumps(payload.flagged_phrases),
-        portal_summary=portal_summary,
-        created_at=now_ist,
-    )
-    db.add(record)
-    db.commit()
-    db.refresh(record)
+        portal_summary = (
+            f"NATIONAL CYBERCRIME REPORTING PORTAL (1930) — DIGITAL SHIELD DOSSIER\n"
+            f"Case Reference: {case_id}\n"
+            f"Incident Timestamp: {timestamp_str}\n"
+            f"Overall Risk: {payload.overall_risk}% | AI Voice Score: {payload.voice_clone_score}%\n"
+            f"Suspect Caller / Handle: {payload.caller_number or 'Unknown'}\n"
+            f"Suspect UPI / Bank Handle: {payload.scammer_upi or 'Not provided'}\n"
+            f"Detected Scam Indicators: {flags_text}\n"
+            f"Captured Transcript:\n{payload.transcript or 'No transcript provided.'}"
+        )
+
+        conn.execute(
+            """
+            INSERT INTO incidents
+            (case_id, caller_number, scammer_upi, transcript, overall_risk, voice_clone_score, flagged_phrases_json, portal_summary, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                case_id,
+                payload.caller_number or "Unknown",
+                payload.scammer_upi or "Not provided",
+                payload.transcript or "",
+                max(0, min(100, payload.overall_risk)),
+                max(0, min(100, payload.voice_clone_score)),
+                json.dumps(payload.flagged_phrases),
+                portal_summary,
+                timestamp_str,
+            ),
+        )
+        conn.commit()
 
     return {
-        "case_id": record.case_id,
+        "case_id": case_id,
         "timestamp": timestamp_str,
-        "caller_number": record.caller_number,
-        "scammer_upi": record.scammer_upi,
-        "overall_risk": record.overall_risk,
-        "voice_clone_score": record.voice_clone_score,
+        "caller_number": payload.caller_number or "Unknown",
+        "scammer_upi": payload.scammer_upi or "Not provided",
+        "overall_risk": max(0, min(100, payload.overall_risk)),
+        "voice_clone_score": max(0, min(100, payload.voice_clone_score)),
         "flagged_phrases": payload.flagged_phrases,
-        "portal_summary": record.portal_summary,
+        "portal_summary": portal_summary,
         "helpline_steps": [
             "Dial 1930 (24x7 National Cybercrime Helpline) immediately.",
             "Upload this Case ID & summary on https://cybercrime.gov.in.",
@@ -1178,31 +1109,34 @@ def generate_1930_packet(payload: PacketRequest, db: Session = Depends(get_db)):
 
 
 @app.get("/api/incidents")
-def list_incidents(db: Session = Depends(get_db)):
-    records = db.query(IncidentRecord).order_by(IncidentRecord.id.desc()).limit(50).all()
-    results = []
-    for rec in records:
-        try:
-            flags = json.loads(rec.flagged_phrases_json or "[]")
-        except Exception:
-            flags = []
-        results.append(
-            {
-                "id": rec.id,
-                "case_id": rec.case_id,
-                "caller_number": rec.caller_number,
-                "scammer_upi": rec.scammer_upi,
-                "transcript": rec.transcript,
-                "overall_risk": rec.overall_risk,
-                "voice_clone_score": rec.voice_clone_score,
-                "flagged_phrases": flags,
-                "portal_summary": rec.portal_summary,
-                "created_at": rec.created_at.strftime("%d %b %Y, %I:%M:%S %p IST")
-                if rec.created_at
-                else "",
-            }
-        )
-    return {"incidents": results, "count": len(results)}
+def list_incidents():
+    try:
+        with _get_conn() as conn:
+            rows = conn.execute("SELECT * FROM incidents ORDER BY id DESC LIMIT 50").fetchall()
+        results = []
+        for rec in rows:
+            try:
+                flags = json.loads(rec["flagged_phrases_json"] or "[]")
+            except Exception:
+                flags = []
+            results.append(
+                {
+                    "id": rec["id"],
+                    "case_id": rec["case_id"],
+                    "caller_number": rec["caller_number"],
+                    "scammer_upi": rec["scammer_upi"],
+                    "transcript": rec["transcript"],
+                    "overall_risk": rec["overall_risk"],
+                    "voice_clone_score": rec["voice_clone_score"],
+                    "flagged_phrases": flags,
+                    "portal_summary": rec["portal_summary"],
+                    "created_at": rec["created_at"] or "",
+                }
+            )
+        return {"incidents": results, "count": len(results)}
+    except Exception:
+        print(traceback.format_exc(), flush=True)
+        return {"incidents": [], "count": 0}
 
 
 if __name__ == "__main__":
