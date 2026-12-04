@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>KavachAI — Real-Time AI Voice Clone, Deepfake &amp; Digital Arrest Scam Shield</title>
+    <title>KavachAI — AI Voice Clone &amp; Scam Call Shield</title>
     <meta
       name="description"
-      content="KavachAI protects Indian families from AI voice clones, deepfake video calls, and digital arrest scams in real time with 16kHz PCM audio forensics and zero-click Family Shield alerts."
+      content="KavachAI protects Indian families from AI voice clones, deepfake video calls, and digital arrest scams with real-time 16kHz audio forensics."
     />
     <meta
       name="keywords"
@@ -20,23 +20,25 @@
     <link rel="canonical" href="https://kavach-frontend-mauve.vercel.app/" />
 
     <!-- Open Graph -->
-    <meta property="og:title" content="KavachAI — Real-Time AI Voice Clone, Deepfake &amp; Digital Arrest Scam Shield" />
+    <meta property="og:title" content="KavachAI — AI Voice Clone &amp; Scam Call Shield" />
     <meta
       property="og:description"
-      content="KavachAI protects Indian families from AI voice clones, deepfake video calls, and digital arrest scams in real time with 16kHz PCM audio forensics and zero-click Family Shield alerts."
+      content="KavachAI protects Indian families from AI voice clones, deepfake video calls, and digital arrest scams with real-time 16kHz audio forensics."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://kavach-frontend-mauve.vercel.app/" />
     <meta property="og:site_name" content="KavachAI" />
     <meta property="og:locale" content="en_IN" />
+    <meta property="og:image" content="https://kavach-frontend-mauve.vercel.app/og-shield.svg" />
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="KavachAI — Real-Time AI Voice Clone, Deepfake &amp; Digital Arrest Scam Shield" />
+    <meta name="twitter:title" content="KavachAI — AI Voice Clone &amp; Scam Call Shield" />
     <meta
       name="twitter:description"
-      content="KavachAI protects Indian families from AI voice clones, deepfake video calls, and digital arrest scams in real time with 16kHz PCM audio forensics and zero-click Family Shield alerts."
+      content="KavachAI protects Indian families from AI voice clones, deepfake video calls, and digital arrest scams with real-time 16kHz audio forensics."
     />
+    <meta name="twitter:image" content="https://kavach-frontend-mauve.vercel.app/og-shield.svg" />
 
     <!-- Inline SVG Shield Favicon -->
     <link
@@ -45,12 +47,37 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230a0a0c'/%3E%3Cpath d='M32 8L12 16.5v14.8c0 12.6 8.5 23.8 20 26.7 11.5-2.9 20-14.1 20-26.7V16.5L32 8z' fill='%2310b981' fill-opacity='0.18' stroke='%23d4af37' stroke-width='3' stroke-linejoin='round'/%3E%3Cpath d='M24 32.5l5.5 5.5L41 26.5' fill='none' stroke='%2310b981' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
     />
 
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
+    <style>
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+      .sr-only:focus {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        z-index: 50;
+        width: auto;
+        height: auto;
+        margin: 0;
+        overflow: visible;
+        clip: auto;
+        white-space: normal;
+        background-color: #fbbf24;
+        color: #000000;
+        padding: 8px 16px;
+        border-radius: 8px;
+        font-weight: 600;
+        text-decoration: none;
+      }
+    </style>
 
     <script type="application/ld+json">
       {
@@ -61,8 +88,9 @@
         "applicationCategory": "SecurityApplication",
         "operatingSystem": "Web",
         "url": "https://kavach-frontend-mauve.vercel.app/",
+        "image": "https://kavach-frontend-mauve.vercel.app/og-shield.svg",
         "inLanguage": "en-IN",
-        "description": "KavachAI protects Indian families from AI voice clones, deepfake video calls, and digital arrest scams in real time with 16kHz PCM audio forensics and zero-click Family Shield alerts.",
+        "description": "KavachAI protects Indian families from AI voice clones, deepfake video calls, and digital arrest scams with real-time 16kHz audio forensics.",
         "featureList": [
           "Real-time 16kHz PCM AI voice clone detection",
           "Digital arrest and coercion script detection",
@@ -79,13 +107,18 @@
     </script>
   </head>
   <body class="bg-obsidian text-[#F5F2EB] font-sans antialiased overflow-x-hidden selection:bg-champagne/30 selection:text-champagne-pale">
-    <div id="root"></div>
+    <div id="root">
+      <a
+        href="#main-content"
+        class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:bg-amber-400 focus:text-black focus:px-4 focus:py-2 focus:rounded-lg focus:font-semibold"
+      >Skip to main content</a>
+    </div>
     <noscript>
-      <main style="max-width:760px;margin:40px auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:#0a0a0c;color:#f5f2eb;border:1px solid #d4af37;border-radius:16px;line-height:1.6;">
-        <h1>KavachAI — Real-Time AI Voice Clone, Deepfake &amp; Digital Arrest Scam Shield</h1>
+      <main id="main-content" style="max-width:760px;margin:40px auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:#0a0a0c;color:#f5f2eb;border:1px solid #d4af37;border-radius:16px;line-height:1.6;">
+        <h1>KavachAI — AI Voice Clone &amp; Scam Call Shield</h1>
         <p>
-          KavachAI protects Indian families during live phone and video calls by analyzing 16kHz PCM audio,
-          synthetic voice signatures, video feed anomalies, and coercion scripts in real time.
+          KavachAI protects Indian families from AI voice clones, deepfake video calls, and digital arrest scams
+          with real-time 16kHz audio forensics and zero-click Family Shield alerts.
         </p>
         <section>
           <h2>Core Protection Capabilities</h2>

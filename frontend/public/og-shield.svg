@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="og-title og-desc">
+  <title id="og-title">KavachAI — AI Voice Clone &amp; Scam Call Shield</title>
+  <desc id="og-desc">Real-time 16kHz PCM audio forensics, deepfake monitoring, and zero-click Family Shield alerts.</desc>
+  <defs>
+    <radialGradient id="goldGlow" cx="24%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#D4AF37" stop-opacity="0.28" />
+      <stop offset="55%" stop-color="#10B981" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#0A0A0C" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="goldStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F3E5AB" />
+      <stop offset="50%" stop-color="#D4AF37" />
+      <stop offset="100%" stop-color="#9C7E20" />
+    </linearGradient>
+    <linearGradient id="shieldFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#141312" />
+      <stop offset="100%" stop-color="#070709" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="630" fill="#0A0A0C" />
+  <rect width="1200" height="630" fill="url(#goldGlow)" />
+  <rect x="28" y="28" width="1144" height="574" rx="28" fill="none" stroke="url(#goldStroke)" stroke-opacity="0.4" stroke-width="2" />
+
+  <!-- Shield Emblem -->
+  <g transform="translate(115, 165)">
+    <circle cx="145" cy="150" r="142" fill="#10B981" fill-opacity="0.07" stroke="#D4AF37" stroke-opacity="0.35" stroke-width="2" />
+    <path d="M145 24 L40 68 V146 C40 212 85 270 145 286 C205 270 250 212 250 146 V68 Z" fill="url(#shieldFill)" stroke="url(#goldStroke)" stroke-width="7" stroke-linejoin="round" />
+    <path d="M145 48 L62 82 V146 C62 199 98 246 145 260 C192 246 228 199 228 146 V82 Z" fill="#10B981" fill-opacity="0.12" stroke="#10B981" stroke-opacity="0.55" stroke-width="2" stroke-linejoin="round" />
+    <path d="M104 156 L133 185 L190 124" fill="none" stroke="#10B981" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <!-- Brand & Copy -->
+  <g transform="translate(465, 165)" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <rect x="0" y="0" width="268" height="36" rx="18" fill="#141312" stroke="#D4AF37" stroke-opacity="0.6" stroke-width="1.5" />
+    <circle cx="22" cy="18" r="5" fill="#10B981" />
+    <text x="38" y="23" fill="#F3E5AB" font-size="14" font-weight="600" letter-spacing="1.8">DIGITAL SHIELD • INDIA 1930</text>
+
+    <text x="0" y="108" fill="#F5F2EB" font-size="72" font-weight="700" letter-spacing="-1">Kavach<tspan fill="#D4AF37">AI</tspan></text>
+    <text x="0" y="158" fill="#E5C158" font-size="28" font-weight="600">AI Voice Clone &amp; Scam Call Shield</text>
+    <text x="0" y="206" fill="#C7BFB3" font-size="21">Real-time 16kHz PCM audio forensics, deepfake call detection,</text>
+    <text x="0" y="236" fill="#C7BFB3" font-size="21">and zero-click Family Shield alerts for Indian households.</text>
+
+    <!-- Feature Pills -->
+    <g transform="translate(0, 276)" font-size="15" font-weight="600">
+      <rect x="0" y="0" width="206" height="42" rx="10" fill="#141312" stroke="#10B981" stroke-opacity="0.55" />
+      <text x="103" y="26" text-anchor="middle" fill="#6EE7B7">16kHz Voice Forensics</text>
+
+      <rect x="222" y="0" width="210" height="42" rx="10" fill="#141312" stroke="#D4AF37" stroke-opacity="0.55" />
+      <text x="327" y="26" text-anchor="middle" fill="#F3E5AB">Zero-Click Family Alert</text>
+
+      <rect x="448" y="0" width="186" height="42" rx="10" fill="#141312" stroke="#D4AF37" stroke-opacity="0.55" />
+      <text x="541" y="26" text-anchor="middle" fill="#F3E5AB">1930 Case Dossier</text>
+    </g>
+
+    <text x="0" y="362" fill="#8C8478" font-size="16" font-family="monospace">kavach-frontend-mauve.vercel.app</text>
+  </g>
+</svg>

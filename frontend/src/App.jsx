@@ -827,6 +827,12 @@ export default function App() {
 
   return (
     <div className="min-h-[100dvh] w-full overflow-x-hidden bg-obsidian text-[#F5F2EB] relative flex flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:bg-amber-400 focus:text-black focus:px-4 focus:py-2 focus:rounded-lg focus:font-semibold"
+      >
+        Skip to main content
+      </a>
       <ParticleBackground
         threatLevel={isThreatActive ? 'CRITICAL' : isListening ? 'VERIFIED' : 'SAFE'}
       />
@@ -846,7 +852,7 @@ export default function App() {
       />
 
       {/* Sleek Single-Screen Interface */}
-      <main className="relative z-10 flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-8 flex flex-col items-center justify-center gap-4 sm:gap-5 no-print">
+      <main id="main-content" className="relative z-10 flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-8 flex flex-col items-center justify-center gap-4 sm:gap-5 no-print">
         {/* Centered Living Shield Orb */}
         <LivingShieldOrb
           analyserNode={analyserNode}
