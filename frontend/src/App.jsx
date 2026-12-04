@@ -307,7 +307,10 @@ export default function App() {
         (nextIsAi ? nextAiConf : Math.max(50, 100 - nextAiConf));
 
       const nextCallAuth = data.call_authenticity || 'GENUINE_CALL';
-      const nextIsFake = nextCallAuth === 'FAKE_SCAM_CALL';
+      const nextIsFake =
+        typeof data.is_scam_call === 'boolean'
+          ? data.is_scam_call
+          : nextCallAuth === 'FAKE_SCAM_CALL';
       const nextFakeConf =
         data.fake_call_confidence ?? Math.round((data.scam_probability ?? 0) * 100);
       const nextCallLabel =
@@ -352,9 +355,8 @@ export default function App() {
         flaggedPhrases: nextFlags,
       };
 
-      const triggered = Boolean(data.trigger_alert);
-      // Only red threat alert when AI voice OR Scam call is detected (never from static screen video frames)
-      const threatActive = nextIsAi || nextIsFake || triggered;
+      // Only trigger RED THREAT ALERT orb and POST /api/notify-family when is_ai_voice === true OR is_scam_call === true
+      const threatActive = nextIsAi || nextIsFake;
       setHasAlert(threatActive);
 
       if (threatActive && !alertTriggeredRef.current) {

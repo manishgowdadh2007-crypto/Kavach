@@ -566,6 +566,7 @@ async def _run_live_analysis(
 
     return {
         "is_ai_voice": is_ai_voice,
+        "is_scam_call": is_fake_call,
         "ai_probability": ai_probability,
         "scam_probability": scam_probability,
         "voice_label": voice_label,
@@ -704,6 +705,11 @@ def notify_family(payload: NotifyFamilyRequest, request: Request, db: Session = 
         try:
             resp = requests.post(
                 gmail_webhook_url,
+                params={
+                    "to": guardian_email,
+                    "subject": subject,
+                    "text": alert_msg,
+                },
                 json={
                     "to": guardian_email,
                     "subject": subject,
@@ -711,12 +717,17 @@ def notify_family(payload: NotifyFamilyRequest, request: Request, db: Session = 
                     "html": html_body,
                 },
                 allow_redirects=True,
-                timeout=12,
+                timeout=15,
+            )
+            print(
+                f"[KavachAI GMAIL_WEBHOOK] status={resp.status_code} body={resp.text}",
+                flush=True,
             )
             if resp.status_code in (200, 201, 202, 204):
                 sent_via_gmail_webhook = True
                 delivery_channel = "gmail-webhook"
-        except Exception:
+        except Exception as exc:
+            print(f"[KavachAI GMAIL_WEBHOOK ERROR] {exc}", flush=True)
             sent_via_gmail_webhook = False
 
     twilio_sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
