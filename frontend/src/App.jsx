@@ -12,6 +12,7 @@ import {
   KeyRound,
   MessageCircle,
   Smartphone,
+  Activity,
 } from 'lucide-react';
 import ParticleBackground from './components/ParticleBackground';
 import Header from './components/Header';
@@ -82,11 +83,17 @@ export default function App() {
 
   // Dual Detection + Video Check State
   const [voiceType, setVoiceType] = useState('REAL_HUMAN');
+  const [voiceLabel, setVoiceLabel] = useState('Real Human Voice');
+  const [voiceConfidence, setVoiceConfidence] = useState(96);
   const [aiVoiceConfidence, setAiVoiceConfidence] = useState(4);
   const [callAuthenticity, setCallAuthenticity] = useState('GENUINE_CALL');
+  const [callLabel, setCallLabel] = useState('Genuine Call');
+  const [callConfidence, setCallConfidence] = useState(98);
   const [fakeCallConfidence, setFakeCallConfidence] = useState(2);
   const [videoVerdict, setVideoVerdict] = useState('NO_VIDEO');
   const [videoConfidence, setVideoConfidence] = useState(0);
+  const [audioRms, setAudioRms] = useState(0);
+  const [lastSyncTime, setLastSyncTime] = useState('');
   const [clearStatusTitle, setClearStatusTitle] = useState('Ready to Protect Your Live Call');
   const [simpleExplanation, setSimpleExplanation] = useState(
     'Click "Protect Live Call", select your call tab or window, and enable "Share audio" for real-time voice, video, and scam protection.',
@@ -117,6 +124,7 @@ export default function App() {
   const familyConfigRef = useRef(familyConfig);
   const alertTriggeredRef = useRef(false);
   const autoLoggedRef = useRef(false);
+  const lastInterimSyncRef = useRef(0);
   const latestVerdictRef = useRef({
     voiceType: 'REAL_HUMAN',
     aiVoiceConfidence: 4,
@@ -242,59 +250,59 @@ export default function App() {
     });
   }, []);
 
-  const flushAndAnalyzeChunk = useCallback(async () => {
-    if (!isListeningRef.current) return;
-
-    const chunks = pcmChunksRef.current;
-    pcmChunksRef.current = [];
-    if (chunks.length === 0) return;
-
-    const totalLen = chunks.reduce((acc, arr) => acc + arr.length, 0);
-    if (totalLen === 0) return;
-
-    const merged = new Float32Array(totalLen);
-    let offset = 0;
-    for (const arr of chunks) {
-      merged.set(arr, offset);
-      offset += arr.length;
-    }
-
-    const inputRate = audioCtxRef.current?.sampleRate || 48000;
-    const samples16k = downsampleBuffer(merged, inputRate, 16000);
-    const wavBlob = encodeWAV(samples16k, 16000);
-    lastWavBlobRef.current = wavBlob;
-
-    const videoFrameBlob = await captureVideoFrameBlob();
-
-    try {
-      const data = await analyzeLiveCall({
-        wavBlob,
-        videoFrameBlob,
-        transcript: transcriptBufferRef.current.trim(),
-        language: languageRef.current,
-        sessionId: sessionIdRef.current,
-      });
-
+  const applyBackendAnalysis = useCallback(
+    (data, fallbackRms = null) => {
       if (!isListeningRef.current) return;
 
       setBackendConnected(true);
-      const nextVoice = data.voice_type || 'REAL_HUMAN';
-      const nextAiConf = data.ai_voice_confidence ?? 0;
+      const nextIsAi =
+        typeof data.is_ai_voice === 'boolean'
+          ? data.is_ai_voice
+          : data.voice_type === 'AI_GENERATED';
+      const nextVoice = nextIsAi ? 'AI_GENERATED' : 'REAL_HUMAN';
+      const nextAiConf = data.ai_voice_confidence ?? Math.round((data.ai_probability ?? 0) * 100);
+      const nextVoiceLabel =
+        data.voice_label || (nextIsAi ? 'AI Cloned Voice' : 'Real Human Voice');
+      const nextVoiceConf =
+        data.voice_confidence ??
+        (nextIsAi ? nextAiConf : Math.max(50, 100 - nextAiConf));
+
       const nextCallAuth = data.call_authenticity || 'GENUINE_CALL';
-      const nextFakeConf = data.fake_call_confidence ?? 0;
+      const nextIsFake = nextCallAuth === 'FAKE_SCAM_CALL';
+      const nextFakeConf =
+        data.fake_call_confidence ?? Math.round((data.scam_probability ?? 0) * 100);
+      const nextCallLabel =
+        data.call_label || (nextIsFake ? 'Fake / Scam Call' : 'Genuine Call');
+      const nextCallConf =
+        data.call_confidence ??
+        (nextIsFake ? nextFakeConf : Math.max(50, 100 - nextFakeConf));
+
       const nextVideo = data.video_verdict || 'NO_VIDEO';
       const nextVideoConf = data.video_confidence ?? 0;
       const nextFlags = Array.isArray(data.flagged_phrases) ? data.flagged_phrases : [];
 
       setVoiceType(nextVoice);
+      setVoiceLabel(nextVoiceLabel);
+      setVoiceConfidence(nextVoiceConf);
       setAiVoiceConfidence(nextAiConf);
+
       setCallAuthenticity(nextCallAuth);
+      setCallLabel(nextCallLabel);
+      setCallConfidence(nextCallConf);
       setFakeCallConfidence(nextFakeConf);
+
       setVideoVerdict(nextVideo);
       setVideoConfidence(nextVideoConf);
       setClearStatusTitle(data.clear_status_title || 'Listening...');
       setSimpleExplanation(data.simple_explanation || '');
       setFlaggedPhrases(nextFlags);
+
+      if (typeof data.audio_rms === 'number') {
+        setAudioRms(data.audio_rms);
+      } else if (fallbackRms !== null) {
+        setAudioRms(fallbackRms);
+      }
+      setLastSyncTime(new Date().toLocaleTimeString('en-IN', { hour12: true }));
 
       latestVerdictRef.current = {
         voiceType: nextVoice,
@@ -316,10 +324,53 @@ export default function App() {
           logAndNotifyFamily(true);
         }
       }
+    },
+    [logAndNotifyFamily, speakVernacularAlert],
+  );
+
+  const flushAndAnalyzeChunk = useCallback(async () => {
+    if (!isListeningRef.current) return;
+
+    const chunks = pcmChunksRef.current;
+    pcmChunksRef.current = [];
+    if (chunks.length === 0) return;
+
+    const totalLen = chunks.reduce((acc, arr) => acc + arr.length, 0);
+    if (totalLen === 0) return;
+
+    const merged = new Float32Array(totalLen);
+    let offset = 0;
+    for (const arr of chunks) {
+      merged.set(arr, offset);
+      offset += arr.length;
+    }
+
+    const inputRate = audioCtxRef.current?.sampleRate || 48000;
+    const samples16k = downsampleBuffer(merged, inputRate, 16000);
+    let sumSq = 0;
+    for (let i = 0; i < samples16k.length; i++) sumSq += samples16k[i] * samples16k[i];
+    const localRms = Number(Math.sqrt(sumSq / Math.max(1, samples16k.length)).toFixed(5));
+    setAudioRms(localRms);
+
+    const wavBlob = encodeWAV(samples16k, 16000);
+    lastWavBlobRef.current = wavBlob;
+
+    const videoFrameBlob = await captureVideoFrameBlob();
+
+    try {
+      const data = await analyzeLiveCall({
+        wavBlob,
+        videoFrameBlob,
+        transcript: transcriptBufferRef.current.trim(),
+        language: languageRef.current,
+        sessionId: sessionIdRef.current,
+      });
+
+      applyBackendAnalysis(data, localRms);
     } catch {
       setBackendConnected(false);
     }
-  }, [captureVideoFrameBlob, logAndNotifyFamily, speakVernacularAlert]);
+  }, [applyBackendAnalysis, captureVideoFrameBlob]);
 
   const stopProtection = useCallback(
     async (shouldLogOnEnd = false) => {
@@ -399,6 +450,14 @@ export default function App() {
     setTwilioSent(false);
     transcriptBufferRef.current = '';
     setLiveTranscript('');
+    setVoiceType('REAL_HUMAN');
+    setVoiceLabel('Real Human Voice');
+    setVoiceConfidence(96);
+    setCallAuthenticity('GENUINE_CALL');
+    setCallLabel('Genuine Call');
+    setCallConfidence(98);
+    setAudioRms(0);
+    setLastSyncTime('');
     sessionIdRef.current = `sess-${Date.now()}`;
     callStartTimeRef.current = Date.now();
 
@@ -556,6 +615,25 @@ export default function App() {
             const cleaned = combined.trim();
             transcriptBufferRef.current = cleaned;
             setLiveTranscript(cleaned);
+
+            // Immediately sync with backend when interim speech hits scam phrases (even before sentence finishes)
+            const hasInterimScam =
+              /\b(cbi|ed|digital arrest|arrest warrant|otp|transfer|upi|customs|police|aadhaar|kyc|money laundering|fedex|parcel|account freeze)\b|सीबीआई|पुलिस|गिरफ्तार|ओटीपी|यूपीआई|ಸಿಬಿಐ|ಪೊಲೀಸ್/i.test(
+                cleaned,
+              );
+            const now = Date.now();
+            if (hasInterimScam && now - lastInterimSyncRef.current > 900) {
+              lastInterimSyncRef.current = now;
+              analyzeLiveCall({
+                wavBlob: lastWavBlobRef.current,
+                videoFrameBlob: null,
+                transcript: cleaned,
+                language: languageRef.current,
+                sessionId: sessionIdRef.current,
+              })
+                .then((res) => applyBackendAnalysis(res))
+                .catch(() => {});
+            }
           };
 
           recognition.onerror = () => {
@@ -622,12 +700,6 @@ export default function App() {
   const isAiVoice = voiceType === 'AI_GENERATED';
   const isFakeCall = callAuthenticity === 'FAKE_SCAM_CALL';
   const isVideoAnomaly = videoVerdict === 'DEEPFAKE_ANOMALY';
-  const voiceDisplayConfidence = isAiVoice
-    ? aiVoiceConfidence
-    : Math.max(50, 100 - aiVoiceConfidence);
-  const callDisplayConfidence = isFakeCall
-    ? fakeCallConfidence
-    : Math.max(50, 100 - fakeCallConfidence);
 
   return (
     <div className="min-h-[100dvh] w-full overflow-x-hidden bg-obsidian text-[#F5F2EB] relative flex flex-col">
@@ -747,7 +819,7 @@ export default function App() {
                     isAiVoice ? 'text-rose-300' : 'text-emerald-300'
                   }`}
                 >
-                  {isAiVoice ? 'AI Cloned Voice Detected' : 'Real Human Voice'}
+                  {voiceLabel}
                 </div>
               </div>
             </div>
@@ -758,7 +830,7 @@ export default function App() {
                   isAiVoice ? 'text-rose-300' : 'text-champagne-pale'
                 }`}
               >
-                {voiceDisplayConfidence}%
+                {voiceConfidence}%
               </div>
               <div className="text-[10px] font-mono uppercase text-[#8D8578]">Confidence</div>
             </div>
@@ -795,7 +867,7 @@ export default function App() {
                     isFakeCall ? 'text-rose-300' : 'text-emerald-300'
                   }`}
                 >
-                  {isFakeCall ? 'Fake / Scam Call Detected' : 'Genuine Call'}
+                  {callLabel}
                 </div>
               </div>
             </div>
@@ -806,15 +878,15 @@ export default function App() {
                   isFakeCall ? 'text-rose-300' : 'text-champagne-pale'
                 }`}
               >
-                {callDisplayConfidence}%
+                {callConfidence}%
               </div>
               <div className="text-[10px] font-mono uppercase text-[#8D8578]">Confidence</div>
             </div>
           </div>
         </section>
 
-        {/* Feature B: 3rd Compact Video Deepfake Pill */}
-        <div className="flex flex-wrap items-center justify-center gap-3">
+        {/* Feature B: 3rd Compact Video Deepfake Pill + Live Telemetry Pill */}
+        <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
           <div
             className={`inline-flex items-center gap-2 px-4 py-1.5 rounded-full border text-xs font-mono ${
               isVideoAnomaly
@@ -833,6 +905,17 @@ export default function App() {
                   ? 'Authentic'
                   : 'Audio-Only / Waiting'}
             </span>
+          </div>
+
+          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-champagne/25 bg-espresso/80 text-[11px] font-mono text-[#C9C0B1]">
+            <Activity
+              className={`w-3.5 h-3.5 ${
+                isListening && audioRms > 0.003 ? 'text-emerald-400 animate-pulse' : 'text-champagne-light'
+              }`}
+            />
+            <span>Audio RMS: {audioRms.toFixed(4)}</span>
+            <span className="text-[#736B5E]">•</span>
+            <span>Last Sync: {lastSyncTime || 'Waiting'}</span>
           </div>
 
           {waMeUrl && (

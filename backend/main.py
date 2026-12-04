@@ -291,19 +291,31 @@ def _read_wav_16k_mono(raw_bytes: bytes) -> Optional[np.ndarray]:
         return None
 
 
-def _acoustic_microtremor_score(waveform: np.ndarray) -> int:
-    """Compute acoustic AI probability (0-100) from spectral flatness, pitch micro-tremor, and breath pauses."""
-    if librosa is None or waveform is None or len(waveform) < 1600:
-        return 10
+def _acoustic_microtremor_score(waveform: np.ndarray) -> float:
+    """Compute acoustic AI probability (0.0-1.0) from RMS activity, pitch jitter, shimmer, and spectral smoothness."""
+    if waveform is None or len(waveform) < 1600:
+        return 0.05
+
+    rms_energy = float(np.sqrt(np.mean(np.square(waveform))))
+    if rms_energy <= 0.003:
+        return 0.05
+
+    if librosa is None:
+        return 0.12
 
     rms_frames = librosa.feature.rms(y=waveform, frame_length=512, hop_length=256)[0]
-    if float(np.mean(rms_frames)) < 0.0015:
-        return 8
+    active_rms = rms_frames[rms_frames > 0.002]
+    if len(active_rms) < 4:
+        return 0.06
 
-    # 1. Spectral flatness (neural vocoders flatten harmonic valleys)
+    # 1. Spectral smoothness / flatness (neural vocoders flatten harmonic valleys)
     flatness = float(np.mean(librosa.feature.spectral_flatness(y=waveform)))
 
-    # 2. Pitch micro-tremor / jitter via YIN
+    # 2. Amplitude shimmer (frame-to-frame micro-variation in voiced loudness)
+    shimmer = float(np.mean(np.abs(np.diff(active_rms))) / (np.mean(active_rms) + 1e-6))
+
+    # 3. Pitch micro-tremor / jitter via YIN
+    mean_jitter = 0.025
     jitter_anomaly = 0.0
     try:
         f0 = librosa.yin(waveform, fmin=70, fmax=360, sr=16000)
@@ -311,36 +323,42 @@ def _acoustic_microtremor_score(waveform: np.ndarray) -> int:
         if len(voiced) >= 6:
             rel_diff = np.abs(np.diff(voiced)) / np.maximum(voiced[:-1], 1.0)
             mean_jitter = float(np.mean(rel_diff))
-            # Synthetic voices often have ultra-low pitch micro-tremor (<0.008) or erratic vocoder jumps (>0.085)
-            if mean_jitter < 0.008:
-                jitter_anomaly = min(1.0, (0.008 - mean_jitter) / 0.008)
-            elif mean_jitter > 0.085:
-                jitter_anomaly = min(1.0, (mean_jitter - 0.085) / 0.09)
+            # Neural TTS & voice changers exhibit unnaturally low pitch jitter (<0.019) or vocoder discontinuities (>0.08)
+            if mean_jitter < 0.019:
+                jitter_anomaly = min(1.0, (0.019 - mean_jitter) / 0.015)
+            elif mean_jitter > 0.08:
+                jitter_anomaly = min(1.0, (mean_jitter - 0.08) / 0.07)
     except Exception:
-        jitter_anomaly = 0.12
+        jitter_anomaly = 0.25
 
-    # 3. Breath-pause / RMS dynamic variance
-    rms_cv = float(np.std(rms_frames) / (np.mean(rms_frames) + 1e-6))
-    breath_lack = max(0.0, min(1.0, (0.68 - rms_cv) / 0.55))
+    shimmer_anomaly = max(0.0, min(1.0, (0.15 - shimmer) / 0.11))
+    flatness_norm = max(0.0, min(1.0, flatness / 0.085))
 
-    flatness_norm = max(0.0, min(1.0, flatness / 0.15))
+    # Strong neural TTS / AI clone signature when active speech (rms > 0.003) has low jitter/shimmer or smooth spectrum
+    if jitter_anomaly >= 0.45 or shimmer_anomaly >= 0.50 or (flatness >= 0.032 and mean_jitter < 0.024):
+        signal_strength = max(
+            jitter_anomaly,
+            shimmer_anomaly,
+            min(1.0, (jitter_anomaly * 0.45 + shimmer_anomaly * 0.35 + flatness_norm * 0.20) * 1.25),
+        )
+        prob = 0.85 + (0.11 * min(1.0, signal_strength))
+        return round(min(0.96, max(0.85, prob)), 4)
 
-    # Calibrated fusion: strong synthetic flatness + missing micro-tremors pushes >82%, natural modulated speech stays <22%
-    raw_score = (jitter_anomaly * 46.0) + (flatness_norm * 32.0) + (breath_lack * 22.0)
-    if jitter_anomaly >= 0.75 and flatness_norm >= 0.35:
-        raw_score = max(raw_score, 84.0)
-    return max(3, min(97, int(round(raw_score))))
+    # Organic human speech with natural pitch jitter & amplitude shimmer
+    raw_prob = (jitter_anomaly * 0.40) + (shimmer_anomaly * 0.35) + (flatness_norm * 0.25)
+    return round(max(0.04, min(0.24, raw_prob * 0.45)), 4)
 
 
-def _detect_ai_voice(waveform: Optional[np.ndarray]) -> int:
+def _detect_ai_voice(waveform: Optional[np.ndarray]) -> Dict[str, Any]:
     if waveform is None or len(waveform) < 1600:
-        return 6
+        return {"ai_probability": 0.05, "audio_rms": 0.0, "is_ai_voice": False}
 
     rms_energy = float(np.sqrt(np.mean(np.square(waveform))))
-    if rms_energy < 0.0015:
-        return 6
+    if rms_energy <= 0.003:
+        return {"ai_probability": 0.05, "audio_rms": round(rms_energy, 5), "is_ai_voice": False}
 
-    acoustic_score = _acoustic_microtremor_score(waveform)
+    acoustic_prob = _acoustic_microtremor_score(waveform)
+    ai_prob_final = acoustic_prob
 
     # Primary: garystafford/wav2vec2-deepfake-voice-detector (Class 0 = Real, Class 1 = Fake)
     if VOICE_DETECTOR is not None:
@@ -357,24 +375,29 @@ def _detect_ai_voice(waveform: Optional[np.ndarray]) -> int:
                     elif any(k in lbl for k in ("label_0", "real", "bonafide", "human", "genuine")):
                         real_prob = sc
 
-                w2v_pct = None
+                w2v_prob = None
                 if ai_prob is not None:
-                    w2v_pct = ai_prob * 100.0
+                    w2v_prob = ai_prob
                 elif real_prob is not None:
-                    w2v_pct = (1.0 - real_prob) * 100.0
+                    w2v_prob = 1.0 - real_prob
 
-                if w2v_pct is not None:
-                    # Combine Wav2Vec2 probability (72%) + acoustic micro-tremor/flatness (28%)
-                    blended = w2v_pct * 0.72 + acoustic_score * 0.28
-                    if w2v_pct >= 76.0 or (w2v_pct >= 62.0 and acoustic_score >= 55):
-                        blended = max(blended, 83.0)
-                    elif w2v_pct <= 28.0 and acoustic_score < 38:
-                        blended = min(blended, 22.0)
-                    return max(2, min(99, int(round(blended))))
+                if w2v_prob is not None:
+                    # Combine Wav2Vec2 + acoustic micro-tremor/shimmer checks
+                    if acoustic_prob >= 0.85 or w2v_prob >= 0.78:
+                        ai_prob_final = max(acoustic_prob, min(0.96, 0.85 + max(w2v_prob - 0.78, 0.0) * 0.5))
+                    elif w2v_prob <= 0.25 and acoustic_prob < 0.30:
+                        ai_prob_final = min(0.22, (w2v_prob * 0.65 + acoustic_prob * 0.35))
+                    else:
+                        ai_prob_final = max(acoustic_prob * 0.55 + w2v_prob * 0.45, w2v_prob if w2v_prob >= 0.6 else acoustic_prob)
         except Exception:
             pass
 
-    return acoustic_score
+    ai_prob_final = round(max(0.02, min(0.98, ai_prob_final)), 4)
+    return {
+        "ai_probability": ai_prob_final,
+        "audio_rms": round(rms_energy, 5),
+        "is_ai_voice": ai_prob_final >= 0.60,
+    }
 
 
 def _analyze_video_frame(frame_bytes: bytes, session_id: str) -> Dict[str, Any]:
@@ -464,43 +487,63 @@ async def _run_live_analysis(
     video_res = _analyze_video_frame(raw_frame, session_id or "default")
 
     # 1) Real vs. AI Voice Detection
-    ai_voice_confidence = _detect_ai_voice(waveform)
-    voice_type = "AI_GENERATED" if ai_voice_confidence >= 60 else "REAL_HUMAN"
+    voice_res = _detect_ai_voice(waveform)
+    ai_probability = voice_res["ai_probability"]
+    is_ai_voice = voice_res["is_ai_voice"]
+    audio_rms = voice_res["audio_rms"]
+    ai_voice_confidence = int(round(ai_probability * 100))
+    voice_type = "AI_GENERATED" if is_ai_voice else "REAL_HUMAN"
+    voice_label = "AI Cloned Voice" if is_ai_voice else "Real Human Voice"
+    voice_confidence = ai_voice_confidence if is_ai_voice else max(50, 100 - ai_voice_confidence)
 
     # 2) Fake / Scam Call Detection
     coercion_score, flagged_phrases = _match_coercion(transcript)
-    fake_call_confidence = coercion_score
-    if voice_type == "AI_GENERATED" and coercion_score >= 20:
-        fake_call_confidence = min(100, coercion_score + 18)
-    elif video_res["video_verdict"] == "DEEPFAKE_ANOMALY" and coercion_score >= 15:
-        fake_call_confidence = min(100, coercion_score + 16)
-    elif voice_type == "AI_GENERATED" and not transcript.strip():
-        fake_call_confidence = max(fake_call_confidence, int(ai_voice_confidence * 0.55))
+    scam_probability = coercion_score / 100.0
+    synthetic_impersonation_only = False
 
-    call_authenticity = "FAKE_SCAM_CALL" if fake_call_confidence >= 50 else "GENUINE_CALL"
+    if is_ai_voice and coercion_score >= 20:
+        scam_probability = min(1.0, (coercion_score + 20) / 100.0)
+    elif video_res["video_verdict"] == "DEEPFAKE_ANOMALY" and coercion_score >= 15:
+        scam_probability = min(1.0, (coercion_score + 18) / 100.0)
+    elif ai_probability >= 0.75 and not transcript.strip():
+        # Tab audio / silent Web Speech API path: elevate synthetic voice directly to Suspected AI Voice Scam
+        scam_probability = max(0.78, min(0.95, ai_probability - 0.03))
+        synthetic_impersonation_only = True
+    elif is_ai_voice:
+        scam_probability = max(scam_probability, ai_probability * 0.72)
+
+    scam_probability = round(max(0.0, min(1.0, scam_probability)), 4)
+    fake_call_confidence = int(round(scam_probability * 100))
+    is_fake_call = scam_probability >= 0.50
+    call_authenticity = "FAKE_SCAM_CALL" if is_fake_call else "GENUINE_CALL"
+    call_label = "Fake / Scam Call" if is_fake_call else "Genuine Call"
+    call_confidence = fake_call_confidence if is_fake_call else max(50, 100 - fake_call_confidence)
 
     trigger_alert = (
-        (voice_type == "AI_GENERATED" and ai_voice_confidence >= 70)
-        or (call_authenticity == "FAKE_SCAM_CALL" and fake_call_confidence >= 65)
+        (is_ai_voice and ai_probability >= 0.75)
+        or (is_fake_call and scam_probability >= 0.65)
         or (video_res["video_verdict"] == "DEEPFAKE_ANOMALY" and coercion_score >= 30)
     )
 
-    if voice_type == "AI_GENERATED" and call_authenticity == "FAKE_SCAM_CALL":
+    if synthetic_impersonation_only:
+        clear_status_title = "Suspected AI Voice Scam / Impersonation"
+        simple_explanation = "Synthetic/cloned voice cadence detected on call audio."
+    elif is_ai_voice and is_fake_call:
         clear_status_title = "AI Cloned Voice & Scam Script Detected"
         flags_text = ", ".join(flagged_phrases[:3]) if flagged_phrases else "urgent payment pressure"
         simple_explanation = (
-            f"The caller's voice appears AI-generated ({ai_voice_confidence}%) and uses scam tactics ({flags_text})."
+            f"The caller's voice appears AI-generated ({voice_confidence}%) and uses scam tactics ({flags_text})."
         )
-    elif call_authenticity == "FAKE_SCAM_CALL":
+    elif is_fake_call:
         clear_status_title = "Fake / Scam Call Detected"
         flags_text = ", ".join(flagged_phrases[:3]) if flagged_phrases else "scam threats"
         simple_explanation = (
             f"Scam phrases detected ({flags_text}) — real police, CBI, or banks never threaten or demand money on a call."
         )
-    elif voice_type == "AI_GENERATED":
+    elif is_ai_voice:
         clear_status_title = "AI Cloned Voice Detected"
         simple_explanation = (
-            f"The caller's voice shows synthetic AI cloning ({ai_voice_confidence}% confidence) — test them with your Family Safe Word."
+            f"Synthetic/cloned voice cadence detected on call audio ({voice_confidence}% AI confidence) — test caller with your Family Safe Word."
         )
     elif video_res["video_verdict"] == "DEEPFAKE_ANOMALY":
         clear_status_title = "Suspicious Video Loop / Deepfake Feed"
@@ -514,6 +557,14 @@ async def _run_live_analysis(
         )
 
     return {
+        "is_ai_voice": is_ai_voice,
+        "ai_probability": ai_probability,
+        "scam_probability": scam_probability,
+        "voice_label": voice_label,
+        "voice_confidence": voice_confidence,
+        "call_label": call_label,
+        "call_confidence": call_confidence,
+        "audio_rms": audio_rms,
         "voice_type": voice_type,
         "ai_voice_confidence": ai_voice_confidence,
         "call_authenticity": call_authenticity,
