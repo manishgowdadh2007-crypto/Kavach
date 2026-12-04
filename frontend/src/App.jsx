@@ -165,7 +165,7 @@ export default function App() {
     const ping = async () => {
       try {
         const res = await checkBackendHealth();
-        if (mounted && res?.status === 'armed') {
+        if (mounted && (res?.status === 'ok' || res?.status === 'armed')) {
           setBackendConnected(true);
           setBackendEngine(res.engine || 'KavachAI Dual-Forensics');
           setTwilioConfigured(Boolean(res.twilio_configured));

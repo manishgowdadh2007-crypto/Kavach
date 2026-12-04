@@ -88,7 +88,10 @@ class CallHistoryRecord(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(IST))
 
 
-Base.metadata.create_all(bind=engine)
+try:
+    Base.metadata.create_all(bind=engine)
+except Exception:
+    traceback.print_exc()
 
 
 def get_db():
@@ -546,16 +549,7 @@ def _analyze_video_frame(frame_bytes: bytes, session_id: str) -> Dict[str, Any]:
 
 @app.get("/api/health")
 def health_check():
-    twilio_ready = bool(
-        os.getenv("TWILIO_ACCOUNT_SID", "").strip()
-        and os.getenv("TWILIO_AUTH_TOKEN", "").strip()
-        and os.getenv("TWILIO_WHATSAPP_FROM", "").strip()
-    )
-    return {
-        "status": "armed",
-        "engine": f"KavachAI Dual-Forensics ({VOICE_DETECTOR_ENGINE})",
-        "twilio_configured": twilio_ready,
-    }
+    return {"status": "ok"}
 
 
 async def _run_live_analysis(
@@ -737,7 +731,8 @@ def _safe_int(val: Any, default: int = 0) -> int:
 
 
 @app.post("/api/notify-family")
-async def notify_family(request: Request, db: Session = Depends(get_db)):
+async def notify_family(request: Request):
+    db: Optional[Session] = None
     try:
         try:
             raw_body = await request.json()
@@ -746,17 +741,24 @@ async def notify_family(request: Request, db: Session = Depends(get_db)):
         except Exception:
             raw_body = {}
 
+        try:
+            db = SessionLocal()
+        except Exception:
+            db = None
+
         raw_call_id = str(raw_body.get("call_id") or "").strip()
         requested_call_id = re.sub(r"[^A-Za-z0-9_-]", "", raw_call_id)[:32]
-        if requested_call_id and not db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == requested_call_id).first():
+        if requested_call_id and (
+            db is None or not db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == requested_call_id).first()
+        ):
             call_id = requested_call_id
         else:
             call_id = f"CALL-2026-{random.randint(1000, 9999)}"
-            while db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == call_id).first():
+            while db is not None and db.query(CallHistoryRecord).filter(CallHistoryRecord.call_id == call_id).first():
                 call_id = f"CALL-2026-{random.randint(1000, 9999)}"
 
         case_id = f"KAV-2026-{random.randint(1000, 9999)}"
-        while db.query(IncidentRecord).filter(IncidentRecord.case_id == case_id).first():
+        while db is not None and db.query(IncidentRecord).filter(IncidentRecord.case_id == case_id).first():
             case_id = f"KAV-2026-{random.randint(1000, 9999)}"
 
         now_ist = datetime.now(IST)
@@ -953,40 +955,43 @@ async def notify_family(request: Request, db: Session = Depends(get_db)):
             f"Scam Classification: {scam_classification} ({fake_call_confidence}% Scam)\n"
             f"Talking Record:\n{full_transcript or 'No transcript captured.'}"
         )
-        db.add(
-            IncidentRecord(
-                case_id=case_id,
-                caller_number=recipient or family_whatsapp or "Live Call Vector",
-                scammer_upi=scam_classification[:150],
-                transcript=full_transcript,
-                overall_risk=max(ai_confidence, fake_call_confidence),
-                voice_clone_score=ai_confidence,
-                flagged_phrases_json=json.dumps(flagged_phrases),
-                portal_summary=dossier,
-                created_at=now_ist,
-            )
-        )
+        if db is not None:
+            try:
+                db.add(
+                    IncidentRecord(
+                        case_id=case_id,
+                        caller_number=recipient or family_whatsapp or "Live Call Vector",
+                        scammer_upi=scam_classification[:150],
+                        transcript=full_transcript,
+                        overall_risk=max(ai_confidence, fake_call_confidence),
+                        voice_clone_score=ai_confidence,
+                        flagged_phrases_json=json.dumps(flagged_phrases),
+                        portal_summary=dossier,
+                        created_at=now_ist,
+                    )
+                )
 
-        record = CallHistoryRecord(
-            call_id=call_id,
-            family_name=family_name or "Trusted Family",
-            family_whatsapp=recipient or family_whatsapp or "",
-            duration_seconds=duration_seconds,
-            voice_verdict=voice_verdict,
-            call_authenticity=call_authenticity,
-            video_verdict=video_verdict,
-            ai_confidence=ai_confidence,
-            fake_call_confidence=fake_call_confidence,
-            transcript_summary=full_transcript,
-            flagged_phrases_json=json.dumps(flagged_phrases),
-            audio_wav_b64=audio_wav_b64,
-            family_notified=bool(sent_via_gmail_webhook or sent_via_twilio or sent_via_callmebot or sent_via_webhook),
-            wa_me_url=wa_me_url,
-            created_at=now_ist,
-        )
-        db.add(record)
-        db.commit()
-        db.refresh(record)
+                record = CallHistoryRecord(
+                    call_id=call_id,
+                    family_name=family_name or "Trusted Family",
+                    family_whatsapp=recipient or family_whatsapp or "",
+                    duration_seconds=duration_seconds,
+                    voice_verdict=voice_verdict,
+                    call_authenticity=call_authenticity,
+                    video_verdict=video_verdict,
+                    ai_confidence=ai_confidence,
+                    fake_call_confidence=fake_call_confidence,
+                    transcript_summary=full_transcript,
+                    flagged_phrases_json=json.dumps(flagged_phrases),
+                    audio_wav_b64=audio_wav_b64,
+                    family_notified=bool(sent_via_gmail_webhook or sent_via_twilio or sent_via_callmebot or sent_via_webhook),
+                    wa_me_url=wa_me_url,
+                    created_at=now_ist,
+                )
+                db.add(record)
+                db.commit()
+            except Exception:
+                traceback.print_exc()
 
         return JSONResponse(
             status_code=200,
@@ -994,7 +999,7 @@ async def notify_family(request: Request, db: Session = Depends(get_db)):
                 "status": "auto_dispatched",
                 "recipient": recipient or family_whatsapp or "sqlite-vault",
                 "case_id": case_id,
-                "call_id": record.call_id,
+                "call_id": call_id,
                 "timestamp": timestamp_str,
                 "auto_dispatched": True,
                 "delivery_channel": delivery_channel,
@@ -1007,7 +1012,7 @@ async def notify_family(request: Request, db: Session = Depends(get_db)):
                 "wa_me_url": wa_me_url,
                 "alert_message": text_body,
                 "html_preview": html_body,
-                "has_audio": bool(record.audio_wav_b64),
+                "has_audio": bool(audio_wav_b64),
             },
             headers={"Access-Control-Allow-Origin": "*"},
         )
@@ -1024,6 +1029,12 @@ async def notify_family(request: Request, db: Session = Depends(get_db)):
             },
             headers={"Access-Control-Allow-Origin": "*"},
         )
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
 
 
 @app.get("/api/call-history")
