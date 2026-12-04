@@ -199,7 +199,7 @@ async def validation_exception_handler(_request: Request, exc: RequestValidation
 
 @app.exception_handler(Exception)
 async def global_exception_handler(_request: Request, exc: Exception):
-    traceback.print_exc()
+    print(traceback.format_exc(), flush=True)
     return JSONResponse(
         status_code=200,
         content={

@@ -5,6 +5,7 @@ python-multipart
 google-genai
 python-dotenv
 sqlalchemy
+requests
 numpy
 librosa
 soundfile
