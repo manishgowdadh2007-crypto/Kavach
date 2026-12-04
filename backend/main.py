@@ -1,8 +1,11 @@
+import os
+
+os.environ["OTEL_SDK_DISABLED"] = "true"
+
 import base64
 import html
 import io
 import json
-import os
 import random
 import re
 import socket
